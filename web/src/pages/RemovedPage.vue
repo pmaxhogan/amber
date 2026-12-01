@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Button from "primevue/button";
+import InputText from "primevue/inputtext";
+import Select from "primevue/select";
 import Tag from "primevue/tag";
-import { dmcaTakedown, type Account, type Forge } from "@amber/shared";
+import ToggleSwitch from "primevue/toggleswitch";
+import { dmcaTakedown, type Account, type Forge, type UserRow } from "@amber/shared";
 import { normalizeError, type ApiClientError } from "../api/client.ts";
 import { useApi } from "../api/provide.ts";
 import type { RepoRow } from "../api/types.ts";
@@ -18,6 +21,7 @@ import {
 import { disablePush, enablePush, readPushState, type PushState } from "../lib/push.ts";
 import { useToaster } from "../lib/toast.ts";
 import { useEventsStore } from "../stores/events.ts";
+import { useMeStore } from "../stores/me.ts";
 import AppIcon from "../components/AppIcon.vue";
 import EmptyState from "../components/EmptyState.vue";
 import ForkParentLink from "../components/ForkParentLink.vue";
@@ -33,6 +37,7 @@ const PER_PAGE = 200;
 const api = useApi();
 const toast = useToaster();
 const events = useEventsStore();
+const me = useMeStore();
 
 const repos = ref<RepoRow[]>([]);
 const total = ref(0);
@@ -63,6 +68,76 @@ function ariaSort(field: RemovedSort): "ascending" | "descending" | "none" {
   if (sortField.value !== field) return "none";
   return sortDir.value === "asc" ? "ascending" : "descending";
 }
+
+// ---------------------------------------------------------------------------
+// Filters: the same ones the Repos page offers, applied server side
+// ---------------------------------------------------------------------------
+
+const q = ref("");
+const forgeId = ref<number | null>(null);
+/** Only repositories the caller owns. */
+const mineOnly = ref(false);
+/** Admin only: repositories of one owner. */
+const ownerFilter = ref<number | null>(null);
+const users = ref<UserRow[]>([]);
+
+const forgeOptions = computed(() => [
+  { label: "All forges", value: null },
+  ...forges.value.map((forge) => ({ label: forgeOrigin(forge), value: forge.id })),
+]);
+
+const ownerOptions = computed(() => [
+  { label: "Any owner", value: null },
+  ...users.value.map((user) => ({
+    label: user.removedAt === null ? user.email : `${user.email} (removed)`,
+    value: user.id,
+  })),
+]);
+
+const hasFilters = computed(
+  () =>
+    q.value.trim() !== "" ||
+    forgeId.value !== null ||
+    mineOnly.value ||
+    (me.isAdmin && ownerFilter.value !== null),
+);
+
+/** Only what is set goes on the request, so an unfiltered list asks for exactly what it did. */
+function filterParams(): {
+  q?: string;
+  forgeId?: number;
+  mine?: boolean;
+  ownerId?: number;
+} {
+  const search = q.value.trim();
+  return {
+    ...(search === "" ? {} : { q: search }),
+    ...(forgeId.value === null ? {} : { forgeId: forgeId.value }),
+    ...(mineOnly.value ? { mine: true } : {}),
+    ...(me.isAdmin && ownerFilter.value !== null ? { ownerId: ownerFilter.value } : {}),
+  };
+}
+
+function resetFilters(): void {
+  q.value = "";
+  forgeId.value = null;
+  mineOnly.value = false;
+  ownerFilter.value = null;
+}
+
+/** Debounced so typing in the search box does not fire a request per keystroke. */
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+watch(q, () => {
+  if (searchTimer !== null) clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    searchTimer = null;
+    void load(true);
+  }, 300);
+});
+
+watch([forgeId, mineOnly, ownerFilter], () => {
+  void load(true);
+});
 
 const forgeById = computed(() => new Map(forges.value.map((forge) => [forge.id, forge])));
 
@@ -111,23 +186,45 @@ function reason(repo: RepoRow): Reason {
     : { label: "not found", severity: "danger", noticeUrl: null };
 }
 
+/** Bumped per load, so a slow answer to an older filter never overwrites a newer one. */
+let loadSeq = 0;
+
 async function load(quiet = false): Promise<void> {
+  const seq = ++loadSeq;
   if (!quiet) loading.value = true;
   try {
     const [page, forgeRows, accountRows] = await Promise.all([
-      api.listRepos({ gone: true, sort: sortField.value, dir: sortDir.value, perPage: PER_PAGE }),
+      api.listRepos({
+        gone: true,
+        sort: sortField.value,
+        dir: sortDir.value,
+        perPage: PER_PAGE,
+        ...filterParams(),
+      }),
       api.listForges(),
       api.listAccounts(),
     ]);
+    if (seq !== loadSeq) return;
     repos.value = page.rows;
     total.value = page.total;
     forges.value = forgeRows;
     accounts.value = accountRows;
     error.value = null;
   } catch (cause) {
+    if (seq !== loadSeq) return;
     error.value = normalizeError(cause);
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
+  }
+}
+
+/** The owner picker's choices; admins only, and the list works without it. */
+async function loadUsers(): Promise<void> {
+  if (!me.isAdmin) return;
+  try {
+    users.value = await api.listUsers();
+  } catch {
+    users.value = [];
   }
 }
 
@@ -223,6 +320,7 @@ let offEvents: (() => void) | null = null;
 
 onMounted(() => {
   void load();
+  void loadUsers();
   void refreshPush();
   // A repository going gone, coming back, or being deleted all change this
   // list; a quiet reload keeps it honest without flashing the skeleton.
@@ -238,6 +336,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (searchTimer !== null) clearTimeout(searchTimer);
   offEvents?.();
 });
 </script>
@@ -277,7 +376,58 @@ onBeforeUnmount(() => {
 
     <ErrorState :error="error" title="Could not load removed repositories" @retry="load()" />
 
+    <div v-if="!loading && (repos.length > 0 || hasFilters)" class="removed-filters" role="search">
+      <div class="amber-field removed-filters__search">
+        <label for="removed-search">Search</label>
+        <InputText
+          id="removed-search"
+          v-model="q"
+          placeholder="Filter by name or path"
+          autocomplete="off"
+        />
+      </div>
+      <div class="amber-field">
+        <label for="removed-forge">Forge</label>
+        <Select
+          v-model="forgeId"
+          input-id="removed-forge"
+          :options="forgeOptions"
+          option-label="label"
+          option-value="value"
+        />
+      </div>
+      <div v-if="me.isAdmin" class="amber-field">
+        <label for="removed-owner">Owner</label>
+        <Select
+          v-model="ownerFilter"
+          input-id="removed-owner"
+          :options="ownerOptions"
+          option-label="label"
+          option-value="value"
+        />
+      </div>
+      <div class="amber-row removed-filters__toggle">
+        <ToggleSwitch v-model="mineOnly" input-id="removed-mine" />
+        <label for="removed-mine">Mine</label>
+      </div>
+      <Button
+        v-if="hasFilters"
+        label="Reset"
+        severity="secondary"
+        text
+        size="small"
+        @click="resetFilters"
+      />
+    </div>
+
     <ListSkeleton v-if="loading" :rows="3" label="Loading removed repositories" />
+
+    <EmptyState
+      v-else-if="repos.length === 0 && error === null && hasFilters"
+      icon="search"
+      title="No removed repositories match"
+      description="Nothing gone matches these filters. Reset them to see every removed repository."
+    />
 
     <EmptyState
       v-else-if="repos.length === 0 && error === null"
@@ -388,6 +538,23 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.removed-filters {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  margin-bottom: 0.9rem;
+}
+
+.removed-filters__search {
+  flex: 1 1 18rem;
+  min-width: 14rem;
+}
+
+.removed-filters__toggle {
+  padding-bottom: 0.45rem;
+}
+
 .removed-push {
   display: flex;
   justify-content: space-between;

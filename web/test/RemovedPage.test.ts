@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { mount, type VueWrapper } from "@vue/test-utils";
 import { defineComponent, h } from "vue";
 import RemovedPage from "../src/pages/RemovedPage.vue";
 import { mountGlobals } from "./helpers/mount.ts";
 import { clickButton, findButton, flush } from "./helpers/dom.ts";
-import { makeForge, makeRepo, stubApi } from "./helpers/stubApi.ts";
+import Select from "primevue/select";
+import ToggleSwitch from "primevue/toggleswitch";
+import type { Me } from "@amber/shared";
+import { makeForge, makeRepo, makeUser, makeUserRow, stubApi } from "./helpers/stubApi.ts";
 import { useEventsStore } from "../src/stores/events.ts";
 
 const pushLib = vi.hoisted(() => ({
@@ -53,9 +56,9 @@ function buildApi(rows = GONE, overrides: Record<string, unknown> = {}) {
   } as never);
 }
 
-async function mountPage(api = buildApi(), state = "off") {
+async function mountPage(api = buildApi(), state = "off", me?: Me) {
   pushLib.readPushState.mockResolvedValue(state);
-  const wrapper = mount(RemovedPage, { global: mountGlobals({ api }) });
+  const wrapper = mount(RemovedPage, { global: mountGlobals({ api, me }) });
   await flush();
   return { wrapper, api };
 }
@@ -207,6 +210,120 @@ describe("Removed list", () => {
     const api = buildApi(GONE, { listRepos: vi.fn().mockRejectedValue(new Error("boom")) });
     const { wrapper } = await mountPage(api);
     expect(wrapper.text()).toContain("Could not load removed repositories");
+  });
+});
+
+describe("Removed list, filters", () => {
+  type Calls = { mock: { calls: unknown[][] } };
+  const lastQuery = (api: { listRepos: unknown }) => {
+    const calls = (api.listRepos as unknown as Calls).mock.calls;
+    return calls[calls.length - 1]?.[0] as Record<string, unknown>;
+  };
+  const selectById = (wrapper: VueWrapper, id: string): VueWrapper | undefined =>
+    wrapper.findAllComponents(Select).find((select) => select.props("inputId") === id);
+
+  it("searches server side, still asking only for gone repositories, debounced", async () => {
+    const { wrapper, api } = await mountPage();
+
+    await wrapper.find("#removed-search").setValue("taken");
+    // Nothing goes out per keystroke.
+    expect((api.listRepos as unknown as Calls).mock.calls).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await flush();
+
+    expect(lastQuery(api)).toEqual({
+      gone: true,
+      sort: "gone_at",
+      dir: "desc",
+      perPage: 200,
+      q: "taken",
+    });
+  });
+
+  it("narrows by forge and to the caller's own, and keeps the sort", async () => {
+    const { wrapper, api } = await mountPage();
+
+    await selectById(wrapper, "removed-forge")!.vm.$emit("update:modelValue", 1);
+    await flush();
+    expect(lastQuery(api)).toMatchObject({ gone: true, forgeId: 1, sort: "gone_at" });
+
+    await wrapper.findComponent(ToggleSwitch).vm.$emit("update:modelValue", true);
+    await flush();
+    expect(lastQuery(api)).toMatchObject({ gone: true, forgeId: 1, mine: true });
+  });
+
+  it("lets an admin pick an owner from the user list", async () => {
+    const api = buildApi(GONE, {
+      listUsers: vi.fn().mockResolvedValue([makeUserRow({ id: 2, email: "friend@example.com" })]),
+    });
+    const { wrapper } = await mountPage(api);
+
+    const owner = selectById(wrapper, "removed-owner");
+    expect((owner!.props() as { options: unknown[] }).options).toContainEqual({
+      label: "friend@example.com",
+      value: 2,
+    });
+    await owner!.vm.$emit("update:modelValue", 2);
+    await flush();
+    expect(lastQuery(api)).toMatchObject({ gone: true, ownerId: 2 });
+  });
+
+  it("offers no owner picker to a non-admin and never lists users for one", async () => {
+    const api = buildApi();
+    const { wrapper } = await mountPage(api, "off", makeUser({ view_removed: true }));
+
+    expect(wrapper.find("#removed-search").exists()).toBe(true);
+    expect(selectById(wrapper, "removed-owner")).toBeUndefined();
+    expect(api.listUsers).not.toHaveBeenCalled();
+  });
+
+  it("says nothing matches, rather than nothing was removed, and resets", async () => {
+    const listRepos = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: GONE, total: 2, page: 1, perPage: 200 })
+      .mockResolvedValueOnce({ rows: [], total: 0, page: 1, perPage: 200 })
+      .mockResolvedValue({ rows: GONE, total: 2, page: 1, perPage: 200 });
+    const api = buildApi(GONE, { listRepos });
+    const { wrapper } = await mountPage(api);
+
+    await selectById(wrapper, "removed-forge")!.vm.$emit("update:modelValue", 1);
+    await flush();
+    expect(wrapper.text()).toContain("No removed repositories match");
+    expect(wrapper.text()).not.toContain("Nothing has been removed");
+    // The filters stay so the user can undo them.
+    expect(wrapper.find("#removed-search").exists()).toBe(true);
+
+    await clickButton(wrapper, "Reset");
+    await flush();
+    expect(lastQuery(api)).toEqual({ gone: true, sort: "gone_at", dir: "desc", perPage: 200 });
+    expect(wrapper.findAll("tbody tr")).toHaveLength(2);
+  });
+
+  it("hides the filters when nothing has been removed at all", async () => {
+    const { wrapper } = await mountPage(buildApi([]));
+    expect(wrapper.find("#removed-search").exists()).toBe(false);
+  });
+
+  it("keeps the newest answer when an older filter's answer lands late", async () => {
+    let resolveSlow: (value: unknown) => void = () => {};
+    const slow = new Promise((resolve) => {
+      resolveSlow = resolve;
+    });
+    const onlyFirst = [GONE[0]];
+    const listRepos = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: GONE, total: 2, page: 1, perPage: 200 })
+      .mockReturnValueOnce(slow)
+      .mockResolvedValueOnce({ rows: onlyFirst, total: 1, page: 1, perPage: 200 });
+    const { wrapper } = await mountPage(buildApi(GONE, { listRepos }));
+
+    await selectById(wrapper, "removed-forge")!.vm.$emit("update:modelValue", 1);
+    await wrapper.findComponent(ToggleSwitch).vm.$emit("update:modelValue", true);
+    await flush();
+    resolveSlow({ rows: [], total: 0, page: 1, perPage: 200 });
+    await flush();
+
+    expect(wrapper.findAll("tbody tr")).toHaveLength(1);
   });
 });
 
