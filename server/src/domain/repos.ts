@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type {
   BulkRepoAction,
+  GoneReasonFilter,
   Page,
   PaginationQuery,
   Repo,
@@ -13,7 +14,7 @@ import type {
   SyncRun,
   UpdateRepo,
 } from "@amber/shared";
-import { parseImportLine } from "@amber/shared";
+import { DMCA_TAKEDOWN_PHRASE, parseImportLine } from "@amber/shared";
 import type { Db } from "../db/db.ts";
 import {
   canView,
@@ -487,6 +488,25 @@ const LAST_ERROR_KIND_SQL = `(
   LIMIT 1
 )`;
 
+/**
+ * The Removed page's reasons as SQL, mirroring `reason()` in
+ * web/src/pages/RemovedPage.vue tag for tag. Each is wrapped in COALESCE so a
+ * NULL column reads as "no" and the NOTs below stay two-valued.
+ */
+const GONE_DMCA_SQL = `COALESCE(repos.last_error LIKE '%${DMCA_TAKEDOWN_PHRASE}%'
+  AND repos.forge_id IN (SELECT id FROM forges WHERE kind = 'github'), 0)`;
+/** Same rule as ownerGoneOf: an answer from before this gone episode does not count. */
+const GONE_OWNER_SQL = `COALESCE(repos.owner_gone = 1
+  AND (repos.owner_checked_at IS NULL OR repos.owner_checked_at >= repos.gone_at), 0)`;
+const GONE_AUTH_SQL = `COALESCE(${LAST_ERROR_KIND_SQL} = 'auth', 0)`;
+
+const GONE_REASON_SQL: Readonly<Record<GoneReasonFilter, string>> = {
+  dmca_takedown: GONE_DMCA_SQL,
+  owner_gone: `NOT ${GONE_DMCA_SQL} AND ${GONE_OWNER_SQL}`,
+  private: `NOT ${GONE_DMCA_SQL} AND NOT ${GONE_OWNER_SQL} AND ${GONE_AUTH_SQL}`,
+  not_found: `NOT ${GONE_DMCA_SQL} AND NOT ${GONE_OWNER_SQL} AND NOT ${GONE_AUTH_SQL}`,
+};
+
 /** Escape the LIKE wildcards so a search for "100%" is not a match-anything. */
 function likePattern(term: string): string {
   return `%${term.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
@@ -544,7 +564,7 @@ export function listRepos(db: Db, viewer: User, query: RepoListQuery): Page<Repo
   // ANY use of the gone filter, not only gone=true: the difference between
   // gone=false and the unfiltered list is exactly the gone repos.
   if (
-    (query.gone !== undefined || query.sort === "gone_at") &&
+    (query.gone !== undefined || query.goneReason !== undefined || query.sort === "gone_at") &&
     !hasPermission(viewer, "view_removed")
   ) {
     throw forbidden('The Removed page needs the "view_removed" permission.', {
@@ -607,6 +627,9 @@ export function listRepos(db: Db, viewer: User, query: RepoListQuery): Page<Repo
   }
   if (query.gone !== undefined) {
     where.push(query.gone ? "repos.gone_at IS NOT NULL" : "repos.gone_at IS NULL");
+  }
+  if (query.goneReason !== undefined) {
+    where.push(`repos.gone_at IS NOT NULL AND (${GONE_REASON_SQL[query.goneReason]})`);
   }
   if (query.outcome !== undefined) {
     where.push(`${LAST_OUTCOME_SQL} = ?`);

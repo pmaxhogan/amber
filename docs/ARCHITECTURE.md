@@ -758,6 +758,11 @@ Rules that make it safe:
   - `GET /api/repos` - server-side pagination
     (`page`, `perPage<=200`, `sort`, `dir`, `q`, `forgeId`, `state`, `outcome`,
     `gone` - true for only the repositories gone upstream, false for the rest,
+    `goneReason` - only gone repositories for one reason, the Removed page's tags
+    in the same precedence: `dmca_takedown` (GitHub named a takedown), else
+    `owner_gone` (the owner account is gone too, this episode), else `private`
+    (the last fetch answered auth), else `not_found`; it needs `view_removed`
+    like `gone`,
     `mine` - only the caller's own, and for the admin only `ownerId` and
     `ownerRemoved` - anyone else sending them is refused), returns rows + total.
     The list and its total are filtered IN SQL to what the caller can view.

@@ -322,7 +322,12 @@ export interface TakedownNotice {
   noticeUrl: string | null;
 }
 
-const DMCA_TAKEDOWN = /repository unavailable due to dmca takedown/i;
+/**
+ * What GitHub prints for a takedown. The list filter matches it in SQL
+ * (`LIKE`, case-insensitive for ASCII), so both sides read the same words.
+ */
+export const DMCA_TAKEDOWN_PHRASE = "repository unavailable due to dmca takedown";
+const DMCA_TAKEDOWN = new RegExp(DMCA_TAKEDOWN_PHRASE, "i");
 /** GitHub publishes every notice in github/dmca; nothing else is worth linking. */
 const DMCA_NOTICE_URL = /https:\/\/github\.com\/github\/dmca\/[^\s"'<>]+/;
 
@@ -344,6 +349,16 @@ export function dmcaTakedown(
   const url = DMCA_NOTICE_URL.exec(error)?.[0].replace(/[.,;:)]+$/, "");
   return { noticeUrl: url ?? null };
 }
+
+/**
+ * The Removed page's reason filter, one value per tag it shows, in the same
+ * precedence: a GitHub DMCA takedown, else the whole owner account gone, else
+ * what the last fetch answered (auth reads "not found or private", anything
+ * else "not found"). Every gone repository matches exactly one.
+ */
+export const GONE_REASON_FILTERS = ["dmca_takedown", "owner_gone", "private", "not_found"] as const;
+export const goneReasonFilterSchema = z.enum(GONE_REASON_FILTERS);
+export type GoneReasonFilter = z.infer<typeof goneReasonFilterSchema>;
 
 export const REPO_SORT_FIELDS = [
   "display_name",
@@ -370,6 +385,8 @@ export const repoListQuerySchema = paginationQuerySchema.extend({
   outcome: syncOutcomeSchema.optional(),
   /** true: only repositories that went gone upstream. false: only the rest. */
   gone: queryFlagSchema.optional(),
+  /** Only gone repositories, for this one reason. Implies gone=true. */
+  goneReason: goneReasonFilterSchema.optional(),
   /** Admin only: repositories owned by this user. */
   ownerId: z.coerce.number().int().positive().optional(),
   /** Admin only. true: only repositories whose owner left the access policy. */

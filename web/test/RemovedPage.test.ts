@@ -252,6 +252,29 @@ describe("Removed list, filters", () => {
     expect(lastQuery(api)).toMatchObject({ gone: true, forgeId: 1, mine: true });
   });
 
+  it("filters by removal reason on the server, one option per tag", async () => {
+    const { wrapper, api } = await mountPage();
+
+    const reason = selectById(wrapper, "removed-reason");
+    const labels = (reason!.props() as { options: { label: string }[] }).options.map(
+      (option) => option.label,
+    );
+    expect(labels).toEqual([
+      "Any reason",
+      "DMCA takedown",
+      "Account removed",
+      "Not found or private",
+      "Not found",
+    ]);
+    await reason!.vm.$emit("update:modelValue", "dmca_takedown");
+    await flush();
+    expect(lastQuery(api)).toMatchObject({ gone: true, goneReason: "dmca_takedown" });
+
+    await clickButton(wrapper, "Reset");
+    await flush();
+    expect(lastQuery(api)).not.toHaveProperty("goneReason");
+  });
+
   it("lets an admin pick an owner from the user list", async () => {
     const api = buildApi(GONE, {
       listUsers: vi.fn().mockResolvedValue([makeUserRow({ id: 2, email: "friend@example.com" })]),

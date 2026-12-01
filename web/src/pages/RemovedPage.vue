@@ -5,7 +5,13 @@ import InputText from "primevue/inputtext";
 import Select from "primevue/select";
 import Tag from "primevue/tag";
 import ToggleSwitch from "primevue/toggleswitch";
-import { dmcaTakedown, type Account, type Forge, type UserRow } from "@amber/shared";
+import {
+  dmcaTakedown,
+  type Account,
+  type Forge,
+  type GoneReasonFilter,
+  type UserRow,
+} from "@amber/shared";
 import { normalizeError, type ApiClientError } from "../api/client.ts";
 import { useApi } from "../api/provide.ts";
 import type { RepoRow } from "../api/types.ts";
@@ -80,6 +86,16 @@ const mineOnly = ref(false);
 /** Admin only: repositories of one owner. */
 const ownerFilter = ref<number | null>(null);
 const users = ref<UserRow[]>([]);
+/** One of the reason tags below; the server applies the same precedence. */
+const reasonFilter = ref<GoneReasonFilter | null>(null);
+
+const reasonOptions: { label: string; value: GoneReasonFilter | null }[] = [
+  { label: "Any reason", value: null },
+  { label: "DMCA takedown", value: "dmca_takedown" },
+  { label: "Account removed", value: "owner_gone" },
+  { label: "Not found or private", value: "private" },
+  { label: "Not found", value: "not_found" },
+];
 
 const forgeOptions = computed(() => [
   { label: "All forges", value: null },
@@ -98,6 +114,7 @@ const hasFilters = computed(
   () =>
     q.value.trim() !== "" ||
     forgeId.value !== null ||
+    reasonFilter.value !== null ||
     mineOnly.value ||
     (me.isAdmin && ownerFilter.value !== null),
 );
@@ -106,6 +123,7 @@ const hasFilters = computed(
 function filterParams(): {
   q?: string;
   forgeId?: number;
+  goneReason?: GoneReasonFilter;
   mine?: boolean;
   ownerId?: number;
 } {
@@ -113,6 +131,7 @@ function filterParams(): {
   return {
     ...(search === "" ? {} : { q: search }),
     ...(forgeId.value === null ? {} : { forgeId: forgeId.value }),
+    ...(reasonFilter.value === null ? {} : { goneReason: reasonFilter.value }),
     ...(mineOnly.value ? { mine: true } : {}),
     ...(me.isAdmin && ownerFilter.value !== null ? { ownerId: ownerFilter.value } : {}),
   };
@@ -121,6 +140,7 @@ function filterParams(): {
 function resetFilters(): void {
   q.value = "";
   forgeId.value = null;
+  reasonFilter.value = null;
   mineOnly.value = false;
   ownerFilter.value = null;
 }
@@ -135,7 +155,7 @@ watch(q, () => {
   }, 300);
 });
 
-watch([forgeId, mineOnly, ownerFilter], () => {
+watch([forgeId, reasonFilter, mineOnly, ownerFilter], () => {
   void load(true);
 });
 
@@ -392,6 +412,16 @@ onBeforeUnmount(() => {
           v-model="forgeId"
           input-id="removed-forge"
           :options="forgeOptions"
+          option-label="label"
+          option-value="value"
+        />
+      </div>
+      <div class="amber-field">
+        <label for="removed-reason">Reason</label>
+        <Select
+          v-model="reasonFilter"
+          input-id="removed-reason"
+          :options="reasonOptions"
           option-label="label"
           option-value="value"
         />

@@ -27,7 +27,7 @@ import {
   type CreateRepoInput,
 } from "../src/domain/repos.ts";
 import { createTempDb, seedForge, TEST_SECRET_KEY, type TempDb } from "./helpers.ts";
-import { adminOf } from "./helpers/users.ts";
+import { adminOf, makeUser } from "./helpers/users.ts";
 
 const KEY = Buffer.from(TEST_SECRET_KEY, "hex");
 
@@ -534,6 +534,79 @@ describe("fork parent in listings", () => {
 
     expect(asc.map((row) => row.path)).toEqual(["me/a", "me/c", "me/b", "me/none"]);
     expect(desc.map((row) => row.path)).toEqual(["me/b", "me/c", "me/a", "me/none"]);
+  });
+});
+
+describe("listRepos goneReason", () => {
+  const set = (id: number, fields: string, ...values: (number | string)[]): void => {
+    db.run(`UPDATE repos SET ${fields} WHERE id = ?`, ...values, id);
+  };
+  const failedRun = (repoId: number, kind: string, startedAt: number): void => {
+    const runId = addRun(repoId, "error", startedAt);
+    db.run("UPDATE sync_runs SET error_kind = ? WHERE id = ?", kind, runId);
+  };
+  const paths = (goneReason: RepoListQuery["goneReason"]): string[] =>
+    listRepos(db, adminOf(db), query({ goneReason, sort: "path" })).rows.map((r) => r.path);
+
+  beforeEach(() => {
+    // A GitHub takedown whose owner is gone too: the takedown wins.
+    const dmca = make("acme/dmca");
+    set(
+      dmca.id,
+      "gone_at = 500, owner_gone = 1, owner_checked_at = 600, last_error = ?",
+      "remote: Repository unavailable due to DMCA takedown.",
+    );
+    failedRun(dmca.id, "auth", 400);
+    // The same words from another forge are not a takedown.
+    const elsewhere = createRepo(db, {
+      ownerUserId: adminOf(db).id,
+      forgeId: otherForgeId,
+      path: "acme/elsewhere",
+    });
+    set(
+      elsewhere.id,
+      "gone_at = 500, last_error = ?",
+      "Repository unavailable due to DMCA takedown",
+    );
+    failedRun(elsewhere.id, "not_found", 400);
+    const account = make("acme/account");
+    set(account.id, "gone_at = 500, owner_gone = 1, owner_checked_at = 600");
+    failedRun(account.id, "not_found", 400);
+    // An owner answer from before this gone episode does not count.
+    const stale = make("acme/stale-owner");
+    set(stale.id, "gone_at = 900, owner_gone = 1, owner_checked_at = 600");
+    failedRun(stale.id, "not_found", 800);
+    const privateRepo = make("acme/private");
+    set(privateRepo.id, "gone_at = 500, owner_gone = 0, owner_checked_at = 600");
+    failedRun(privateRepo.id, "auth", 400);
+    // Gone, with no run recorded: plain not found.
+    const bare = make("acme/bare");
+    set(bare.id, "gone_at = 500");
+    // Not gone at all, whatever it says.
+    const alive = make("acme/alive");
+    set(alive.id, "last_error = ?", "Repository unavailable due to DMCA takedown");
+    failedRun(alive.id, "auth", 400);
+  });
+
+  it("puts every gone repository under exactly one reason, in the page's precedence", () => {
+    expect(paths("dmca_takedown")).toEqual(["acme/dmca"]);
+    expect(paths("owner_gone")).toEqual(["acme/account"]);
+    expect(paths("private")).toEqual(["acme/private"]);
+    expect(paths("not_found")).toEqual(["acme/bare", "acme/elsewhere", "acme/stale-owner"]);
+
+    const all = listRepos(db, adminOf(db), query({ gone: true })).total;
+    expect(all).toBe(6);
+  });
+
+  it("counts the total under the filter", () => {
+    const page = listRepos(db, adminOf(db), query({ goneReason: "not_found", perPage: 1 }));
+    expect(page.rows).toHaveLength(1);
+    expect(page.total).toBe(3);
+  });
+
+  it("is refused without view_removed, like the gone filter", () => {
+    const friend = makeUser(db, "friend@example.com", { view_removed: false });
+    expect(() => listRepos(db, friend, query({ goneReason: "private" }))).toThrow(DomainError);
   });
 });
 
