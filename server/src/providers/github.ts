@@ -12,6 +12,7 @@ import {
 } from "./http.ts";
 import type {
   AccountSyncProvider,
+  DiscoveredFork,
   DiscoveredRepo,
   DiscoveryContext,
   ForkLookup,
@@ -46,6 +47,14 @@ import type {
  *   not a bare array, and has its own rate limit (10 requests a minute
  *   anonymously, 30 with a token; confirmed against the live API 2026-11-23).
  *   per_page tops out at 100, so a trending listing is exactly one request.
+ * - Forks: https://docs.github.com/en/rest/repos/forks?apiVersion=2022-11-28
+ *   `GET /repos/{owner}/{repo}/forks` lists DIRECT forks only, paginated by
+ *   Link like the other lists, with `sort` one of newest (the default),
+ *   oldest, stargazers or watchers; anything else is a 400. Checked against
+ *   the live API 2026-12-01: every entry carries `fork: true`, `forks_count`
+ *   and the visibility fields but never `parent`, and on a very large fork
+ *   network (octocat/Spoon-Knife) the endpoint answers 500 to every page, so
+ *   such a tree cannot be listed at all.
  * - 404 vs 403: https://docs.github.com/en/rest/overview/troubleshooting-the-rest-api?apiVersion=2022-11-28
  *   GitHub answers 404 rather than 403 for private repositories you cannot see,
  *   so a 404 never proves a repository is gone.
@@ -68,6 +77,7 @@ interface GitHubRepo {
   parent?: { full_name?: unknown } | null;
   size?: unknown;
   stargazers_count?: unknown;
+  forks_count?: unknown;
 }
 
 /**
@@ -101,6 +111,16 @@ function githubSizeBytes(raw: Pick<GitHubRepo, "size">): number | null {
  */
 export function githubStars(raw: Pick<GitHubRepo, "stargazers_count">): number | null {
   const value = raw.stargazers_count;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * `forks_count` on a fork list entry. Only zero is used as a promise (that
+ * fork has no forks of its own, so the walk skips asking); anything that is
+ * not a non-negative safe integer is "not reported".
+ */
+function githubForkCount(raw: Pick<GitHubRepo, "forks_count">): number | null {
+  const value = raw.forks_count;
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
@@ -357,6 +377,36 @@ export const githubProvider: AccountSyncProvider = {
     const items = expectArray<GitHubRepo>(response.data.items, "the search results");
     for (const raw of items.slice(0, limit)) {
       yield toDiscovered(raw);
+    }
+  },
+
+  async *listForks(context: DiscoveryContext, path: string): AsyncIterable<DiscoveredFork> {
+    const encoded = encodeRepoPath(path);
+    if (encoded.split("/").length !== 2) {
+      throw new ProviderError(`${path} is not an owner/name repository path`, {
+        kind: "invalid_response",
+      });
+    }
+    // The listing names no parent, but every entry is a direct fork of the
+    // repository asked about, so that is the parent.
+    const parent = normalizeRepoPath(path);
+    const url = listUrl(apiBase(context.baseUrl), `/repos/${encoded}/forks`, {
+      per_page: PER_PAGE,
+      sort: "oldest",
+    });
+    for await (const page of pagesByLink<GitHubRepo>(context, url, {
+      headers: headers(context),
+      notFoundHint: path,
+      what: "the fork list",
+    })) {
+      for (const raw of page) {
+        yield {
+          ...toDiscovered(raw),
+          isFork: true,
+          forkParent: parent,
+          forkCount: githubForkCount(raw),
+        };
+      }
     }
   },
 

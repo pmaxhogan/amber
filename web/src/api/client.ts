@@ -18,6 +18,8 @@ import {
   gitRemoteMeSchema,
   gitRemoteRevokeResponseSchema,
   gitRemoteSwitchResponseSchema,
+  forkSyncRunResultSchema,
+  forkSyncStateSchema,
   healthSchema,
   importCommitResponseSchema,
   importPreviewResponseSchema,
@@ -53,6 +55,9 @@ import {
   type CreateAccount,
   type CreateForge,
   type CreateScriptInput,
+  type ForkSyncRunResult,
+  type ForkSyncState,
+  type UpdateForkSync,
   type Forge,
   type ForgeKind,
   type GitRemoteCredential,
@@ -536,6 +541,29 @@ export function createApiClient(options: ApiClientOptions = {}) {
     );
 
   // -------------------------------------------------------------------------
+  // Fork backup (admin only; contract in shared/forkSyncTypes.ts)
+  // -------------------------------------------------------------------------
+
+  const getForkSync = (repoId: number, signal?: AbortSignal): Promise<ForkSyncState> =>
+    request(`/api/repos/${repoId}/fork-sync`, { schema: forkSyncStateSchema, signal });
+
+  /** Turning it on is refused (409) for a repository that is a fork. */
+  const updateForkSync = (repoId: number, input: UpdateForkSync): Promise<ForkSyncState> =>
+    request(`/api/repos/${repoId}/fork-sync`, {
+      method: "PUT",
+      body: input,
+      schema: forkSyncStateSchema,
+    });
+
+  /** Answers when the run has finished; what it found is already added. */
+  const runForkSync = (repoId: number): Promise<ForkSyncRunResult> =>
+    request(`/api/repos/${repoId}/fork-sync/run`, {
+      method: "POST",
+      body: {},
+      schema: forkSyncRunResultSchema,
+    });
+
+  // -------------------------------------------------------------------------
   // Git remote
   // -------------------------------------------------------------------------
 
@@ -754,6 +782,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     deleteScript,
     runScript,
     listScriptRuns,
+    getForkSync,
+    updateForkSync,
+    runForkSync,
     getGitRemote,
     enableGitRemote,
     rotateGitRemote,

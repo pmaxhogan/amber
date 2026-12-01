@@ -33,6 +33,15 @@ export interface DiscoveredRepo {
   forkParent: string | null;
 }
 
+/** One direct fork of a repository, as a fork listing returns it. */
+export interface DiscoveredFork extends DiscoveredRepo {
+  /**
+   * How many forks the forge says this fork has itself. Null when the listing
+   * does not say, which the fork walk treats as "might have some".
+   */
+  forkCount: number | null;
+}
+
 /**
  * Answer to "is this repository a fork, and of what". Only "fork" and
  * "not_fork" are confirmed; every failure is "unknown" so a 404 or a flaky
@@ -142,6 +151,13 @@ export interface AccountSyncProvider {
     context: DiscoveryContext,
     options: { since: Date; limit: number },
   ): AsyncIterable<DiscoveredRepo>;
+  /**
+   * The DIRECT forks of `path`, oldest first, so a walk that stops at a cap
+   * stops at the same place every run. Optional: only GitHub implements it,
+   * and turning on fork backup is refused elsewhere. Paginated like
+   * listRepos; a forge failure throws a ProviderError.
+   */
+  listForks?(context: DiscoveryContext, path: string): AsyncIterable<DiscoveredFork>;
   /**
    * Whether `path` is still reachable with this context's credentials. Used
    * before a starred sync removes a repository: only a definite "accessible"

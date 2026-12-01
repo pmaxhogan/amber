@@ -560,3 +560,79 @@ describe("githubProvider.listTrending", () => {
     expect(failure).toMatchObject({ kind: "rate_limited" });
   });
 });
+
+describe("githubProvider.listForks", () => {
+  function forksOf(ctx: ReturnType<typeof ghContext>, path: string) {
+    const list = githubProvider.listForks;
+    if (list === undefined) {
+      throw new Error("the GitHub provider must implement listForks");
+    }
+    return collect(list(ctx, path));
+  }
+
+  it("lists direct forks oldest first across pages, naming the parent and the fork count", async () => {
+    const seen: string[] = [];
+    http
+      .pool(API)
+      .intercept({
+        path: (path) => {
+          seen.push(path);
+          return path.startsWith("/repos/acme/tool/forks");
+        },
+        method: "GET",
+      })
+      .reply(
+        200,
+        [
+          repo("alice/tool", { fork: true, forks_count: 2 }),
+          repo("bob/tool", { fork: true, forks_count: 0, private: true, visibility: "private" }),
+        ],
+        {
+          headers: {
+            ...JSON_HEADERS,
+            link: `<${API}/repositories/7/forks?per_page=100&sort=oldest&page=2>; rel="next"`,
+          },
+        },
+      );
+    http
+      .pool(API)
+      .intercept({ path: (path) => path.startsWith("/repositories/7/forks"), method: "GET" })
+      .reply(200, [repo("carol/tool", { fork: true, forks_count: "many" })], {
+        headers: JSON_HEADERS,
+      });
+
+    const forks = await forksOf(ghContext(), "acme/tool");
+
+    const first = new URL(seen[0]!, API);
+    expect(first.searchParams.get("sort")).toBe("oldest");
+    expect(first.searchParams.get("per_page")).toBe("100");
+    expect(forks.map((fork) => [fork.path, fork.forkCount, fork.isPrivate])).toEqual([
+      ["alice/tool", 2, false],
+      ["bob/tool", 0, true],
+      ["carol/tool", null, false],
+    ]);
+    expect(forks.every((fork) => fork.isFork === true && fork.forkParent === "acme/tool")).toBe(
+      true,
+    );
+  });
+
+  it("sends the token and throws a ProviderError when the forge refuses", async () => {
+    let authorization: unknown;
+    http
+      .pool(API)
+      .intercept({ path: (path) => path.startsWith("/repos/acme/huge/forks"), method: "GET" })
+      .reply((options) => {
+        authorization = (options.headers as Record<string, string>).authorization;
+        return { statusCode: 500, data: "boom", responseOptions: { headers: JSON_HEADERS } };
+      });
+
+    await expect(forksOf(ghContext({ token: "t0ken" }), "acme/huge")).rejects.toBeInstanceOf(
+      ProviderError,
+    );
+    expect(authorization).toBe("Bearer t0ken");
+  });
+
+  it("refuses a path that is not owner/name without asking", async () => {
+    await expect(forksOf(ghContext(), "just-one-segment")).rejects.toBeInstanceOf(ProviderError);
+  });
+});

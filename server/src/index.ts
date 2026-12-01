@@ -5,6 +5,7 @@ import { ConfigError, loadConfig } from "./config.ts";
 import { migrate } from "./db/migrate.ts";
 import { openDb } from "./db/db.ts";
 import { EventBus } from "./events.ts";
+import { startForkSyncTimer } from "./forkSync/timer.ts";
 import { createConsoleLogger, createLogger } from "./logging.ts";
 import { createBackupFileRemover } from "./routes/repos.ts";
 import { startScriptTimer } from "./scripts/timer.ts";
@@ -61,6 +62,8 @@ async function main(): Promise<void> {
 
   const scriptTimer = startScriptTimer({ scripts: app.amber.scripts, log });
 
+  const forkSyncTimer = startForkSyncTimer({ forkSyncs: app.amber.forkSyncs, log });
+
   const reminder = config.insecureMode
     ? setInterval(() => {
         log.warn(INSECURE_BANNER);
@@ -81,6 +84,7 @@ async function main(): Promise<void> {
     }
     accountSync.stop();
     scriptTimer.stop();
+    forkSyncTimer.stop();
     void app
       .close()
       .then(() => scheduler.stop())

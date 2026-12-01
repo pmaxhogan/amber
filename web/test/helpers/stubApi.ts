@@ -4,6 +4,8 @@ import {
   defaultPermissions,
   type Account,
   type Forge,
+  type ForkSync,
+  type ForkSyncState,
   type GitRemoteMe,
   type Me,
   type Permissions,
@@ -66,6 +68,9 @@ export function stubApi(overrides: Partial<ApiClient> = {}): ApiClient {
     deleteScript: vi.fn().mockResolvedValue(undefined),
     runScript: vi.fn().mockResolvedValue(makeScriptRun()),
     listScriptRuns: vi.fn().mockResolvedValue([]),
+    getForkSync: vi.fn().mockResolvedValue(makeForkSyncState()),
+    updateForkSync: vi.fn().mockResolvedValue(makeForkSyncState()),
+    runForkSync: vi.fn(),
     getGitRemote: vi.fn().mockResolvedValue(makeGitRemote()),
     enableGitRemote: vi.fn(),
     rotateGitRemote: vi.fn(),
@@ -220,6 +225,34 @@ export function makeScript(overrides: Partial<Script> = {}): Script {
     repoCount: 3,
     createdAt: 1_690_000_000_000,
     updatedAt: 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+export function makeForkSync(overrides: Partial<ForkSync> = {}): ForkSync {
+  return {
+    repoId: 42,
+    enabled: true,
+    intervalMinutes: 1440,
+    maxForks: 1000,
+    nextRunAt: 1_700_086_400_000,
+    lastRunAt: 1_700_000_000_000,
+    lastError: null,
+    forksFound: 12,
+    truncated: false,
+    reposAdded: 11,
+    createdAt: 1_690_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+/** A repository that may have fork backup, never set up, unless overridden. */
+export function makeForkSyncState(overrides: Partial<ForkSyncState> = {}): ForkSyncState {
+  return {
+    forkSync: null,
+    eligibility: { status: "eligible", message: null },
+    running: false,
     ...overrides,
   };
 }

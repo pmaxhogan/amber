@@ -712,6 +712,39 @@ ALTER TABLE repos ADD COLUMN script_id INTEGER NULL REFERENCES scripts (id) ON D
 CREATE INDEX idx_repos_script ON repos (script_id) WHERE script_id IS NOT NULL;
 `;
 
+/**
+ * 013: fork backup. The admin's per-repository switch to back up every fork
+ * of a repository, and the forks of those, as far down as the forge lists
+ * them (server/src/forkSync).
+ *
+ * One `fork_syncs` row per root repository, made the first time the switch
+ * is set, and deleted with the root (CASCADE). `repos.fork_sync_id` is what
+ * "added by this fork backup" means: set once, when a run creates the row,
+ * and never on a repository that already existed. Deleting the root (and so
+ * its fork_syncs row) keeps every fork it added: the column goes NULL and
+ * they become ordinary repositories. Like 012, nothing is rebuilt.
+ */
+const forkSyncs = `
+CREATE TABLE fork_syncs (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo_id          INTEGER NOT NULL UNIQUE REFERENCES repos (id) ON DELETE CASCADE,
+  enabled          INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+  interval_minutes INTEGER NOT NULL DEFAULT 1440 CHECK (interval_minutes >= 1),
+  max_forks        INTEGER NOT NULL DEFAULT 1000 CHECK (max_forks >= 1),
+  next_run_at      INTEGER NULL,
+  last_run_at      INTEGER NULL,
+  last_error       TEXT    NULL,
+  forks_found      INTEGER NULL CHECK (forks_found IS NULL OR forks_found >= 0),
+  truncated        INTEGER NOT NULL DEFAULT 0 CHECK (truncated IN (0, 1)),
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+CREATE INDEX idx_fork_syncs_due ON fork_syncs (next_run_at) WHERE enabled = 1;
+
+ALTER TABLE repos ADD COLUMN fork_sync_id INTEGER NULL REFERENCES fork_syncs (id) ON DELETE SET NULL;
+CREATE INDEX idx_repos_fork_sync ON repos (fork_sync_id) WHERE fork_sync_id IS NOT NULL;
+`;
+
 export const migrations: readonly Migration[] = [
   { name: "001_initial", sql: initial },
   { name: "002_starred_sync", sql: starredSync },
@@ -725,4 +758,5 @@ export const migrations: readonly Migration[] = [
   { name: "010_users", sql: users },
   { name: "011_stars", sql: stars },
   { name: "012_custom_scripts", sql: customScripts },
+  { name: "013_fork_syncs", sql: forkSyncs },
 ];

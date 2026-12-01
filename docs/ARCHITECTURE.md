@@ -82,7 +82,7 @@ server/src/
   sync/scheduler.ts       # queue, worker pool, stagger, backoff, breaker, startup catch-up
   sync/diskUsage.ts       # du of repo dirs (cached in DB per sync)
   providers/types.ts      # AccountSyncProvider interface (listRepos, listStarred?,
-                          #   listNamespaceRepos?, listTrending?, checkRepoAccess?)
+                          #   listNamespaceRepos?, listTrending?, listForks?, checkRepoAccess?)
   providers/github.ts     # + gitlab.ts, bitbucket.ts, gitea.ts
   providers/discovery.ts  # account-sync run: enumerate -> upsert repos
   providers/forks.ts      # background resolver: which repository a fork came from
@@ -100,11 +100,14 @@ server/src/
   scripts/plan.ts         # a script's output -> what would change (dry run == real run)
   scripts/service.ts      # script CRUD, check on save, runs, applying a plan
   scripts/timer.ts        # the tick that runs due scripts
+  forkSync/walk.ts        # breadth-first walk of a repository's fork tree, capped
+  forkSync/service.ts     # fork backup: the per-repo switch, the not-a-fork check, runs
+  forkSync/timer.ts       # the tick that runs due fork backups
   export/archive.ts       # zip/tar.gz/7z streaming of source, git-archive, file listing
   browse/*.ts             # read-only repository browser: refs, contents, raw, history, diffs
   routes/*.ts             # REST routes per resource (thin; call domain/*): repos,
                           #   imports, forges, accounts, accountSyncs, settings, me, users,
-                          #   scripts (admin only),
+                          #   scripts and forkSyncs (admin only),
                           #   gitRemoteConfig (the caller's own credential + kill switch),
                           #   push, status, events, browse, exports
   events.ts               # SSE broadcaster for live UI updates
@@ -305,6 +308,17 @@ Tables (columns abridged; all tables get `created_at`, `updated_at` ints, epoch 
   checked against. `repos.origin` is untouched (its CHECK cannot be widened
   without rebuilding `repos`, and a rebuild fires every ON DELETE action
   pointing at it), so a script's repo has origin 'manual'.
+- `fork_syncs` (migration 013; see "Fork backup"): `id` PK AUTOINCREMENT, `repo_id`
+  FK repos UNIQUE ON DELETE CASCADE (the ROOT whose forks are backed up), `enabled`
+  0/1 (default 0), `interval_minutes` (>= 1, default 1440), `max_forks` (>= 1,
+  default 1000), `next_run_at`, `last_run_at`, `last_error` TEXT NULL, `forks_found`
+  INTEGER NULL (distinct forks the last run found), `truncated` 0/1 (the last run
+  stopped at `max_forks` with more of the tree unseen).
+- `repos.fork_sync_id` (migration 013): FK `fork_syncs` ON DELETE SET NULL. The fork
+  backup that ADDED the repo, set once when its run creates the row and never on a
+  row that already existed. Deleting the root deletes its `fork_syncs` row and so
+  detaches, never deletes, the forks it added. Like `script_id`, `origin` stays
+  'manual'.
 - `kv`: `key` TEXT PK, `value` TEXT. Uses: the git remote kill switch
   (`git_remote.enabled`; credentials are per user, on the `users` row), the cached
   access policy (`access_policy.emails`, `access_policy.fetched_at`), the web push
@@ -699,6 +713,83 @@ runs on the server with network access and can add and delete backups.
   `POST /api/scripts/:id/run` `{ dryRun? }` (answers the run),
   `GET /api/scripts/:id/runs` (`{ rows }`, newest first).
 
+## Fork backup (forkSync/*.ts, routes/forkSyncs.ts)
+
+A per-repository switch that backs up every fork of a repository (the ROOT),
+then the forks of those forks, as far down as the forge lists them. Admin only
+and not delegable (every route is `authz: "admin"`): one run can add thousands
+of repositories, every one owned by the admin and listed with the admin's own
+credential.
+
+- A ROOT MUST NOT BE A FORK. Turning the switch on is refused (409, `details.reason`
+  `repo_is_fork`) when Amber knows the repository is a fork. When Amber does not
+  know yet (`fork_known = 0`, as for any fresh manual import), it asks the forge
+  first, one single-repository GET with the admin's context: a fork is refused,
+  "not a fork" turns it on, and no answer (rate limit, cooldown, spent anonymous
+  allowance, forge error) refuses with `fork_status_unknown`, so try again later.
+  The answer is written down (`fork_known`, `fork_parent`, guarded on the path
+  asked), except that a parent is only written on the admin's own repository:
+  it was learned with the admin's token. Every run checks again, and a root
+  learned to be a fork since turns itself off. A PATH CHANGE turns the switch
+  off (`domain/repos.ts` updateRepo, `last_error` says why) and forgets the
+  fork knowledge, since the new path may name a fork; turning it on again, or
+  a run, asks the forge about the new path.
+- Forge support: a provider's optional `listForks`. GitHub only for now
+  (`GET /repos/{owner}/{repo}/forks?sort=oldest&per_page=100`, direct forks
+  only); on any other kind the switch is refused with 400 `unsupported`.
+  Verified on the live API 2026-12-01: list entries carry `forks_count` but no
+  `parent`, and GitHub answers 500 for a very large fork network (it could not
+  list octocat/Spoon-Knife at all), which a run reports as its error.
+- THE WALK (`forkSync/walk.ts`) is breadth first and deterministic (each
+  listing oldest first, the queue first in first out), so a walk cut short at
+  the cap stops at the same forks every run. A fork whose listing entry says
+  `forks_count: 0` is not asked about its own forks, which keeps the usual
+  wide, shallow tree to a page or two. It stops at `max_forks` distinct forks,
+  without fetching another page, and reports `truncated`. A fork whose own
+  listing answers 404 or 401/403 (gone or hidden since its parent listed it)
+  loses only its subtree; any other failure stops the walk.
+- CREDENTIAL AND LIMITS. Listings use the admin's default account on the root's
+  forge, never the root owner's (no user's token works for someone else), and
+  are anonymous when the admin has none there. They share the process-wide
+  lookup limits of `providers/forks.ts`: a cooling credential is not used and a
+  rate limit cools it for an hour; an anonymous walk spends the shared hourly
+  allowance one page at a time and stops while `STARS_ANONYMOUS_RESERVE` (15)
+  remain, so it never starves the visibility pass or the first-clone gate. An
+  anonymous walk therefore only covers small trees; the error says to add an
+  account for the admin.
+- APPLYING. A fork Amber does not have (matched by forge and path without
+  regard to case) becomes a repository owned by the admin with `fork_sync_id`
+  set, `origin` 'manual', no account override, and what the listing proved
+  written down: `fork_parent` (the repository it was listed under), `fork_known
+  = 1`, `is_private` (through `effectiveIsPrivate`), `visibility_checked_at`,
+  `default_branch`, `last_seen_at`. So a tree of new rows gives the background
+  fork and visibility pass nothing to ask, and cannot crowd it out. First syncs
+  are staggered over 5 minutes, and each new row publishes `repo.created`. A
+  fork Amber already has, whoever added it, is left exactly as it is
+  (`alreadyBackedUp`); one this root added gets `last_seen_at` and its
+  visibility refreshed. A root never has more than `max_forks` rows with its
+  `fork_sync_id`; the rest are counted as `overLimit`. What a walk found before
+  it failed or stopped is still applied, and the error is recorded.
+- NOTHING IS EVER REMOVED. A fork that drops out of the listing was deleted or
+  hidden upstream, which is what a backup is for. Turning the switch off, or
+  deleting the root, keeps every fork it added (the latter detaches them:
+  `fork_sync_id` goes NULL). A fork it added and someone then deletes is
+  added again by the next run while the switch is on.
+- SCHEDULE (`forkSync/timer.ts`): its own 60 second tick, like custom scripts,
+  so a long walk never holds the account sync tick's in-flight gate. Turning
+  the switch on makes the root due at once; after a run the next is one
+  interval later (+-10% jitter), or at most 60 minutes later when the run
+  failed or stopped early. One run per root at a time: a second is a 409.
+  "Look for forks now" runs at once whether or not it is due.
+- API (all admin): `GET /api/repos/:id/fork-sync` answers `{ forkSync,
+  eligibility, running }`: `forkSync` is null until the switch was first set,
+  and `eligibility.status` is `eligible`, `fork`, `unknown` or `unsupported`,
+  from what is stored (no forge request), with a message for the page.
+  `PUT /api/repos/:id/fork-sync` `{ enabled?, intervalMinutes?, maxForks? }`
+  creates or changes it and answers the same shape. `POST
+  /api/repos/:id/fork-sync/run` answers `{ state, found, added,
+  alreadyBackedUp, overLimit, truncated, error }`.
+
 ## Hardened git spawn wrapper (sync/gitCli.ts)
 
 The ONLY way any code runs git. Rules (see https://git-scm.com/docs/git security
@@ -999,6 +1090,7 @@ Rules that make it safe:
     categories, never the push service's status or body.
   - `GET /api/repos/:id/browse/*` - see "Repository browser".
   - `/api/scripts*` - see "Custom scripts". Admin only.
+  - `/api/repos/:id/fork-sync*` - see "Fork backup". Admin only.
   - `GET /api/status` - version, queue depth, active syncs, totals (repos, gone
     repos, disk, filtered to what the caller can view), breaker state,
     insecure-mode flag.
@@ -1368,7 +1460,10 @@ Rules that are not toggles:
   `modify_others` user from pointing the admin's token at a path a removed
   user chose.
 - A PATH CHANGE resets `is_private` to 1 and clears `visibility_checked_at`:
-  the row now names a different upstream and nothing is known about it. It
+  the row now names a different upstream and nothing is known about it. For
+  the same reason it forgets whether the repo is a fork (`fork_known = 0`,
+  `fork_parent` and `fork_checked_at` NULL), so the fork pass asks again, and
+  it turns fork backup off. It
   also puts the repo back through the first-clone cap gate, and is refused
   outright when the owner is at or over their cap (see "Storage caps").
 - Bulk actions apply the same rules per repo and report the ones refused.
@@ -1788,7 +1883,10 @@ Everything not deployment-fundamental is a DB setting managed in the UI, not env
   the file tree with the directory's README rendered under it, a file view
   with line numbers, markdown and common images rendered, history, and
   per-commit diffs; the drawer can be maximized to the full viewport on wide
-  screens), Removed
+  screens; for the admin only, its overview has a "Fork backup" section: the
+  switch, disabled with the reason on a fork or a forge without fork listing,
+  the interval and fork limit, what the last run found, whether it stopped at
+  the limit, its error, and "Look for forks now"), Removed
   (repositories gone upstream, newest first, with when each was last checked
   and what the forge answered, a GitHub DMCA takedown named as such with a link
   to the published notice, "account removed" when the owner is gone as well,

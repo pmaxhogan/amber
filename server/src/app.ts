@@ -6,6 +6,11 @@ import type { Logger } from "pino";
 import type { Config } from "./config.ts";
 import type { Db } from "./db/db.ts";
 import { EventBus } from "./events.ts";
+import {
+  createForkSyncService,
+  type ForkSyncService,
+  type ForkSyncServiceDeps,
+} from "./forkSync/service.ts";
 import { bootstrapAdmin } from "./domain/users.ts";
 import { createPushNotifier, type PushNotifier, type PushSender } from "./notify/push.ts";
 import { gitRemotePlugin } from "./gitremote/routes.ts";
@@ -53,6 +58,8 @@ export interface AppContext {
   push: PushNotifier;
   /** Custom scripts: storage, the check on save, and runs. Admin only. */
   scripts: ScriptService;
+  /** Fork backup: the per-repository switch and its runs. Admin only. */
+  forkSyncs: ForkSyncService;
   /**
    * The Access policy reader and THE MEMBERSHIP RULE. The git remote calls
    * `policy.membership(email)` for every non-admin identity, exactly as the
@@ -82,6 +89,8 @@ export interface BuildAppDeps {
   scheduler?: SchedulerHandle;
   /** Test seam: runs a custom script without spawning a process. */
   scriptSandbox?: ScriptSandbox;
+  /** Test seam: the forge providers fork backup uses, so route tests need no forge. */
+  forkSyncProviderFor?: ForkSyncServiceDeps["providerFor"];
   /** Test seam: replaces the HTTP call to the browser push service. */
   pushSender?: PushSender;
   /** Test seam for the CF Access JWKS. Omitted in production. */
@@ -162,6 +171,14 @@ export async function buildApp(deps: BuildAppDeps): Promise<AmberApp> {
     removeFiles: createBackupFileRemover(config),
     now,
   });
+  const forkSyncs = createForkSyncService({
+    db: deps.db,
+    log: deps.log,
+    events,
+    secretKey: config.secretKey,
+    now,
+    ...(deps.forkSyncProviderFor === undefined ? {} : { providerFor: deps.forkSyncProviderFor }),
+  });
   const ctx: AppContext = {
     config: deps.config,
     log: deps.log,
@@ -169,6 +186,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<AmberApp> {
     events,
     push,
     scripts,
+    forkSyncs,
     policy,
     now,
     routes: [],

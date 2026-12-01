@@ -261,6 +261,53 @@ function cooldownKey(forgeId: number, accountId: number | null): string {
   return `${String(forgeId)}:${accountId === null ? "anon" : String(accountId)}`;
 }
 
+/**
+ * Hold back every lookup on this forge with this credential for the cooldown.
+ * Exported for the fork backup walk (forkSync/), which lists through the same
+ * forges and credentials and so must honour, and set, the same cooldowns.
+ */
+export function coolDownLookups(
+  cooldowns: Map<string, number>,
+  forgeId: number,
+  accountId: number | null,
+  at: number,
+): void {
+  cooldowns.set(cooldownKey(forgeId, accountId), at + FORK_RATE_LIMIT_COOLDOWN_MS);
+}
+
+/** When lookups on this forge with this credential may resume, or null when they may now. */
+export function lookupsCooledUntil(
+  cooldowns: Map<string, number>,
+  forgeId: number,
+  accountId: number | null,
+  at: number,
+): number | null {
+  const until = cooldowns.get(cooldownKey(forgeId, accountId)) ?? 0;
+  return until > at ? until : null;
+}
+
+/**
+ * Record anonymous requests that were already made (the extra pages of a
+ * listing), so the hour's count stays true. Never refuses: the requests
+ * happened. Other callers are then refused sooner, which is the point.
+ */
+export function chargeAnonymousLookups(
+  budgets: Map<number, AnonymousBudget>,
+  forgeId: number,
+  at: number,
+  count: number,
+): void {
+  if (count <= 0) {
+    return;
+  }
+  const budget = budgets.get(forgeId);
+  if (budget === undefined || at - budget.windowStart >= HOUR_MS) {
+    budgets.set(forgeId, { windowStart: at, used: count });
+    return;
+  }
+  budget.used += count;
+}
+
 function isCooled(
   cooldowns: Map<string, number>,
   forgeId: number,
@@ -273,9 +320,10 @@ function isCooled(
 /**
  * Spend one anonymous lookup on this forge, or say the hour's budget is gone.
  * `reserve` lookups are kept back for other callers: the spend is refused
- * unless more than that many are still unspent.
+ * unless more than that many are still unspent. Exported for the fork backup
+ * walk, which spends from the same budget.
  */
-function spendAnonymous(
+export function spendAnonymous(
   budgets: Map<number, AnonymousBudget>,
   forgeId: number,
   at: number,

@@ -100,6 +100,9 @@ const EXPECTED: Record<string, AuthzRequirement> = {
   "DELETE /api/scripts/:id": "admin",
   "POST /api/scripts/:id/run": "admin",
   "GET /api/scripts/:id/runs": "admin",
+  "GET /api/repos/:id/fork-sync": "admin",
+  "PUT /api/repos/:id/fork-sync": "admin",
+  "POST /api/repos/:id/fork-sync/run": "admin",
 };
 
 let temp: TempApp;

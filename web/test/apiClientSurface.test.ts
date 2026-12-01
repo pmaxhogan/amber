@@ -3,6 +3,8 @@ import { createApiClient, type ApiClientError } from "../src/api/client.ts";
 import {
   makeAccount,
   makeForge,
+  makeForkSync,
+  makeForkSyncState,
   makeMe,
   makeRepo,
   makeRun,
@@ -479,6 +481,51 @@ describe("custom scripts", () => {
     const removed = harness(null, 204);
     await removed.api.deleteScript(1);
     expect(removed.calls[0]).toMatchObject({ url: "/api/scripts/1", method: "DELETE" });
+  });
+});
+
+describe("fork backup", () => {
+  it("reads, changes and runs one repository's fork backup", async () => {
+    const state = makeForkSyncState({ forkSync: makeForkSync() });
+    const read = harness(state);
+    await expect(read.api.getForkSync(42)).resolves.toEqual(state);
+    expect(read.calls[0]).toMatchObject({ url: "/api/repos/42/fork-sync", method: "GET" });
+
+    const changed = harness(state);
+    await changed.api.updateForkSync(42, { enabled: true, maxForks: 10 });
+    expect(changed.calls[0]).toMatchObject({
+      url: "/api/repos/42/fork-sync",
+      method: "PUT",
+      body: { enabled: true, maxForks: 10 },
+    });
+
+    const result = {
+      state,
+      found: 3,
+      added: 2,
+      alreadyBackedUp: 1,
+      overLimit: 0,
+      truncated: false,
+      error: null,
+    };
+    const ran = harness(result);
+    await expect(ran.api.runForkSync(42)).resolves.toEqual(result);
+    expect(ran.calls[0]).toMatchObject({ url: "/api/repos/42/fork-sync/run", method: "POST" });
+  });
+
+  it("surfaces the refusal for a fork", async () => {
+    const refused = harness(
+      {
+        error: "conflict",
+        message: "This repository is a fork.",
+        details: { reason: "repo_is_fork" },
+      },
+      409,
+    );
+    await expect(refused.api.updateForkSync(42, { enabled: true })).rejects.toMatchObject({
+      status: 409,
+      problem: "conflict",
+    });
   });
 });
 

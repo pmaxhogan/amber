@@ -52,6 +52,7 @@ import AppIcon from "./AppIcon.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import CopyField from "./CopyField.vue";
 import ErrorState from "./ErrorState.vue";
+import ForkSyncPanel from "./ForkSyncPanel.vue";
 import OutcomeBadge from "./OutcomeBadge.vue";
 import SettingsScopeEditor from "./SettingsScopeEditor.vue";
 
@@ -678,6 +679,8 @@ watch(activeTab, (tab) => {
                 <label for="repo-force-anonymous">Always fetch anonymously</label>
               </div>
             </section>
+
+            <ForkSyncPanel v-if="me.isAdmin" :repo-id="repo.id" :path="repo.path" />
 
             <section class="repo-drawer__section">
               <h3>Effective settings</h3>

@@ -847,6 +847,11 @@ function assertAccountUsableForRepo(
   }
 }
 
+/** Why a rename turned fork backup off (forkSync/service.ts shows it as the last error). */
+export const FORK_SYNC_RENAMED_MESSAGE =
+  "Turned off because this repository now points at a different path. Turn it on again to back " +
+  "up the forks of the new one.";
+
 export interface UpdateRepoOptions {
   /**
    * Who is asking. A path clash with a repository they cannot see is
@@ -936,15 +941,30 @@ export function updateRepo(
           );
         }
         // Nothing is known about its visibility either: back to private
-        // until the forge says otherwise.
+        // until the forge says otherwise. Nor about whether it is a fork:
+        // what was learned was about the old upstream, so the fork pass
+        // (providers/forks.ts) asks again, and fork backup cannot trust it.
         sets.push(
           "path = ?",
           "display_name = ?",
           "is_private = 1",
           "visibility_checked_at = NULL",
           "first_clone_gate_path = ?",
+          "fork_known = 0",
+          "fork_parent = NULL",
+          "fork_checked_at = NULL",
         );
         params.push(path, displayNameFor(path), path);
+        // Fork backup was checked against the OLD upstream: the new one may
+        // be a fork, so the switch goes off until the admin turns it on again
+        // and the check runs against this path (forkSync/service.ts).
+        db.run(
+          `UPDATE fork_syncs SET enabled = 0, next_run_at = NULL, last_error = ?, updated_at = ?
+            WHERE repo_id = ? AND enabled = 1`,
+          FORK_SYNC_RENAMED_MESSAGE,
+          Date.now(),
+          id,
+        );
       }
     }
 

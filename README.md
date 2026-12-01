@@ -26,6 +26,11 @@ out as a read-only git remote.
   backed up: fetch a list from anywhere and return the repositories to add,
   update or remove. Scripts run sandboxed on a schedule, are type checked, and
   show a dry run of their changes every time you save. Admin only.
+- **Back up every fork.** Turn on fork backup for a repository and Amber backs
+  up all of its forks, and the forks of those, all the way down, checking for
+  new ones every day. It cannot be turned on for a repository that is itself a
+  fork, never removes anything, and stops at a limit you set. GitHub only,
+  admin only.
 - **Know when something disappears.** A repository that had synced and then
   stays unfetchable for hours, or that GitHub takes down over a DMCA notice,
   lands on the Removed page (which says whether just the repository went or

@@ -88,6 +88,9 @@ test("no console errors, page errors or CSP violations across every route and ta
   await page.goto("/");
   await page.locator(".repo-cell__name", { hasText: browseRepos.rich.displayName }).first().click();
   await expect(page.getByRole("tab", { name: "Overview" })).toBeVisible();
+  // The admin's fork backup section; a loopback forge has no fork listing.
+  await expect(page.getByRole("heading", { name: "Fork backup" })).toBeVisible();
+  await expect(page.getByText("Backing up forks is GitHub-only for now.")).toBeVisible();
 
   const tabNames = await page.getByRole("tab").allTextContents();
   expect(tabNames.at(-1)).toBe("Browse");

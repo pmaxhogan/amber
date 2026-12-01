@@ -65,6 +65,8 @@ export async function createTempApp(
     now?: () => number;
     /** Runs custom scripts without spawning a process. */
     scriptSandbox?: Parameters<typeof buildApp>[0]["scriptSandbox"];
+    /** The forge providers fork backup asks, so no test reaches a forge. */
+    forkSyncProviderFor?: Parameters<typeof buildApp>[0]["forkSyncProviderFor"];
   } = {},
 ): Promise<TempApp> {
   const dir = mkdtempSync(join(tmpdir(), "amber-app-"));
@@ -105,6 +107,9 @@ export async function createTempApp(
       : { accessPolicyFetch: extra.accessPolicyFetch }),
     ...(extra.now === undefined ? {} : { now: extra.now }),
     ...(extra.scriptSandbox === undefined ? {} : { scriptSandbox: extra.scriptSandbox }),
+    ...(extra.forkSyncProviderFor === undefined
+      ? {}
+      : { forkSyncProviderFor: extra.forkSyncProviderFor }),
   });
 
   return {

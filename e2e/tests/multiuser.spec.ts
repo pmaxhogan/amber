@@ -304,6 +304,9 @@ test("friend B sees the admin's repository but cannot change it", async () => {
   await expect(page.getByRole("button", { name: "Pause" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Delete" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Sync now" })).toHaveCount(0);
+  // Fork backup is the admin's alone, on any repository.
+  await expect(page.getByRole("heading", { name: "Fork backup" })).toHaveCount(0);
+  expect((await b.get(`/api/repos/${String(seed.id)}/fork-sync`)).status()).toBe(403);
 
   // The API refuses as well, rather than trusting the UI.
   const paused = await b.patch(`/api/repos/${String(seed.id)}`, { data: { state: "paused" } });

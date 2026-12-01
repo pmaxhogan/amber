@@ -5,6 +5,7 @@ import { browseRoutes } from "./browse.ts";
 import { eventRoutes } from "./events.ts";
 import { exportRoutes } from "./exports.ts";
 import { forgeRoutes } from "./forges.ts";
+import { forkSyncRoutes } from "./forkSyncs.ts";
 import { gitRemoteConfigRoutes } from "./gitRemoteConfig.ts";
 import { importRoutes } from "./imports.ts";
 import { pushRoutes } from "./push.ts";
@@ -54,4 +55,5 @@ export const apiRoutes: FastifyPluginAsync = async (app) => {
   await app.register(meRoutes);
   await app.register(userRoutes);
   await app.register(scriptRoutes);
+  await app.register(forkSyncRoutes);
 };

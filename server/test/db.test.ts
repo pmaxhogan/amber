@@ -107,6 +107,7 @@ describe("migrate", () => {
         "account_syncs",
         "accounts",
         "forges",
+        "fork_syncs",
         "kv",
         "migrations",
         "push_subscriptions",
