@@ -15,7 +15,7 @@ import {
   type ScriptSaveResponse,
 } from "@amber/shared";
 import type { FastifyPluginAsync } from "fastify";
-import { SCRIPT_TIMEOUT_MS } from "../scripts/sandbox.ts";
+import { SCRIPT_MAX_HEAP_MB, SCRIPT_TIMEOUT_MS } from "../scripts/sandbox.ts";
 import { parseBody, parseParams } from "./validate.ts";
 
 /**
@@ -34,6 +34,10 @@ export const scriptRoutes: FastifyPluginAsync = async (app) => {
     types: SCRIPT_TYPES_DTS,
     template: SCRIPT_TEMPLATE,
     timeoutSeconds: Math.round(SCRIPT_TIMEOUT_MS / 1000),
+    // The sandbox is this same binary (process.execPath), so this is the
+    // version a script runs on.
+    nodeVersion: process.versions.node,
+    memoryMb: SCRIPT_MAX_HEAP_MB,
   }));
 
   app.post("/scripts/check", admin, async (request): Promise<ScriptCheck> => {

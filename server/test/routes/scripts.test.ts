@@ -197,5 +197,7 @@ describe("/api/scripts", () => {
     expect(reference.types).toContain("type AmberScript");
     expect(reference.template).toContain("export default");
     expect(reference.timeoutSeconds).toBe(60);
+    expect(reference.nodeVersion).toBe(process.versions.node);
+    expect(reference.memoryMb).toBe(256);
   });
 });

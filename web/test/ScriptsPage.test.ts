@@ -13,6 +13,8 @@ const REFERENCE = {
   types: "interface AmberRepo {\n  id: number;\n}",
   template: TEMPLATE,
   timeoutSeconds: 45,
+  nodeVersion: "26.5.0",
+  memoryMb: 256,
 };
 
 const MIRRORS = makeScript({ id: 1, name: "Node mirrors", uid: "aaaa1111bbbb" });
@@ -151,6 +153,20 @@ describe("scripts list", () => {
       .trigger("click");
     await flush();
     expect(writeText).toHaveBeenCalledWith("aaaa1111bbbb");
+  });
+
+  it("copies agent instructions from the header without any script's code", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const { wrapper } = await page();
+
+    await clickButton(wrapper, "Copy agent instructions");
+    await flush();
+
+    const text = writeText.mock.calls[0]?.[0] as string;
+    expect(text).toContain(REFERENCE.types);
+    expect(text).not.toContain("## This script");
+    expect(text.endsWith("===\n")).toBe(true);
   });
 
   it("survives a clipboard that refuses", async () => {
@@ -350,9 +366,59 @@ describe("script editor", () => {
     expect(api.createScript).not.toHaveBeenCalled();
   });
 
-  it("will not save without an interval", async () => {
+  it("shows the interval only while the script runs on a schedule", async () => {
+    const { wrapper } = await openNew();
+    expect(wrapper.find("#script-interval").exists()).toBe(false);
+
+    await wrapper.find("#script-enabled").setValue(true);
+    await flush();
+    expect(wrapper.find("#script-interval").exists()).toBe(true);
+
+    await wrapper.find("#script-enabled").setValue(false);
+    await flush();
+    expect(wrapper.find("#script-interval").exists()).toBe(false);
+  });
+
+  it("saves an unscheduled script with a blank interval as the stored one", async () => {
     const { wrapper, api } = await openNew();
     await wrapper.find("#script-name").setValue("Mirrors");
+    await wrapper.find("#script-enabled").setValue(true);
+    await flush();
+    wrapper
+      .findAllComponents(InputNumber)
+      .find((entry) => entry.props("inputId") === "script-interval")
+      ?.vm.$emit("update:modelValue", null);
+    await wrapper.find("#script-enabled").setValue(false);
+    await flush();
+
+    await clickButton(wrapper, "Save");
+    await flush();
+    expect(api.createScript).toHaveBeenCalledWith(
+      expect.objectContaining({ intervalMinutes: 1440, enabled: false }),
+    );
+  });
+
+  it("copies agent instructions carrying the code in the editor", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const { wrapper } = await openNew();
+    await codeArea(wrapper).setValue("export default () => ({ upsert: ['x'] });\n");
+
+    await wrapper.find("button.script-form__copy-agent").trigger("click");
+    await flush();
+
+    const text = writeText.mock.calls[0]?.[0] as string;
+    expect(text).toContain("You are writing a custom script for Amber.");
+    expect(text).toContain("Node.js 26.5.0");
+    expect(text).toContain("export default () => ({ upsert: ['x'] });");
+    expect(text.endsWith("===\n")).toBe(true);
+  });
+
+  it("will not save a scheduled script without an interval", async () => {
+    const { wrapper, api } = await openNew();
+    await wrapper.find("#script-name").setValue("Mirrors");
+    await wrapper.find("#script-enabled").setValue(true);
+    await flush();
     wrapper
       .findAllComponents(InputNumber)
       .find((entry) => entry.props("inputId") === "script-interval")

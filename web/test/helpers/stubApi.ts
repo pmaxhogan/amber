@@ -57,6 +57,8 @@ export function stubApi(overrides: Partial<ApiClient> = {}): ApiClient {
       types: "interface AmberRepo {}",
       template: "export default async function (mine, context) {}\n",
       timeoutSeconds: 60,
+      nodeVersion: "26.5.0",
+      memoryMb: 256,
     }),
     checkScript: vi.fn().mockResolvedValue({ diagnostics: [], run: makeScriptRun() }),
     createScript: vi.fn(),

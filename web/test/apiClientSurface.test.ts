@@ -367,6 +367,8 @@ describe("custom scripts", () => {
       types: "interface AmberRepo {}",
       template: "export default () => {}",
       timeoutSeconds: 60,
+      nodeVersion: "26.5.0",
+      memoryMb: 256,
     };
     const { api, calls } = harness(body);
     await expect(api.getScriptReference()).resolves.toEqual(body);

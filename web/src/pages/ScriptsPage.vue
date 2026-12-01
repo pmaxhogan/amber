@@ -20,6 +20,7 @@ import { normalizeError, type ApiClientError } from "../api/client.ts";
 import { useApi } from "../api/provide.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
 import {
+  agentInstructions,
   caretOffset,
   diagnosticsFromError,
   insertIndent,
@@ -61,6 +62,27 @@ async function load(): Promise<void> {
     error.value = normalizeError(cause);
   } finally {
     loading.value = false;
+  }
+}
+
+/**
+ * Copies a brief for a coding agent. From the editor it carries the code and
+ * the remove switch as they stand there, saved or not.
+ */
+async function copyAgentInstructions(fromEditor: boolean): Promise<void> {
+  if (reference.value === null) return;
+  const text = agentInstructions(
+    reference.value,
+    fromEditor ? { code: form.value.code, removeEnabled: form.value.removeEnabled } : null,
+  );
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success(
+      "Agent instructions copied",
+      "Paste them into a coding agent and write what the script should do below the ===.",
+    );
+  } catch {
+    toast.warn("Could not reach the clipboard", "Allow clipboard access and try again.");
   }
 }
 
@@ -114,9 +136,13 @@ watch([result, resultNote], async () => {
 });
 const codeRef = ref<HTMLTextAreaElement | null>(null);
 
+// The interval is only shown, and so only required, while the script runs on
+// a schedule. Off, a blank one falls back to what is stored.
 const canSave = computed(
   () =>
-    form.value.name.trim() !== "" && form.value.code !== "" && form.value.intervalMinutes !== null,
+    form.value.name.trim() !== "" &&
+    form.value.code !== "" &&
+    (!form.value.enabled || form.value.intervalMinutes !== null),
 );
 
 function openCreate(): void {
@@ -166,8 +192,9 @@ async function check(): Promise<void> {
 }
 
 async function save(): Promise<void> {
-  const intervalMinutes = form.value.intervalMinutes;
-  if (!canSave.value || intervalMinutes === null) return;
+  if (!canSave.value) return;
+  const intervalMinutes =
+    form.value.intervalMinutes ?? editing.value?.intervalMinutes ?? SCRIPT_INTERVAL_MINUTES_DEFAULT;
   const body = {
     name: form.value.name.trim(),
     code: form.value.code,
@@ -336,6 +363,14 @@ onMounted(() => void load());
     >
       <template #actions>
         <Button
+          label="Copy agent instructions"
+          size="small"
+          severity="secondary"
+          :disabled="reference === null"
+          title="Copy a brief that teaches a coding agent how to write an Amber script"
+          @click="copyAgentInstructions(false)"
+        />
+        <Button
           label="New script"
           size="small"
           :disabled="reference === null"
@@ -464,8 +499,19 @@ onMounted(() => void load());
               placeholder="What this script is for"
             />
           </div>
-          <div class="amber-field">
-            <label for="script-interval">Run every</label>
+          <div v-if="editing" class="amber-field">
+            <span class="script-form__label">Id</span>
+            <code class="mono script-form__uid">{{ editing.uid }}</code>
+          </div>
+        </div>
+
+        <div class="script-form__schedule">
+          <div class="amber-row">
+            <ToggleSwitch v-model="form.enabled" input-id="script-enabled" />
+            <label for="script-enabled">Run on a schedule</label>
+          </div>
+          <div v-if="form.enabled" class="amber-row">
+            <label for="script-interval">every</label>
             <InputNumber
               v-model="form.intervalMinutes"
               input-id="script-interval"
@@ -475,15 +521,6 @@ onMounted(() => void load());
               suffix=" minutes"
             />
           </div>
-          <div v-if="editing" class="amber-field">
-            <span class="script-form__label">Id</span>
-            <code class="mono script-form__uid">{{ editing.uid }}</code>
-          </div>
-        </div>
-
-        <div class="amber-row">
-          <ToggleSwitch v-model="form.enabled" input-id="script-enabled" />
-          <label for="script-enabled">Run on a schedule</label>
         </div>
 
         <div>
@@ -534,6 +571,14 @@ onMounted(() => void load());
         </div>
       </div>
       <template #footer>
+        <Button
+          label="Copy agent instructions"
+          severity="secondary"
+          text
+          class="script-form__copy-agent"
+          title="Copy a brief for a coding agent, with this script's code"
+          @click="copyAgentInstructions(true)"
+        />
         <Button label="Close" severity="secondary" text @click="editorOpen = false" />
         <Button
           label="Check"
@@ -696,6 +741,18 @@ onMounted(() => void load());
 .script-form__name {
   flex: 1;
   min-width: 14rem;
+}
+
+.script-form__schedule {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  flex-wrap: wrap;
+  min-height: 2.5rem;
+}
+
+.script-form__copy-agent {
+  margin-right: auto;
 }
 
 .script-form__label {

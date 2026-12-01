@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ApiClientError } from "../src/api/client.ts";
+import { SCRIPT_TEMPLATE, SCRIPT_TYPES_DTS } from "@amber/shared";
 import {
+  agentInstructions,
   caretOffset,
   diagnosticsFromError,
   formatScriptChange,
@@ -140,5 +142,49 @@ describe("editor helpers", () => {
   it("inserts two spaces over the selection", () => {
     expect(insertIndent("ab", 1, 1)).toEqual({ code: "a  b", caret: 3 });
     expect(insertIndent("abcd", 1, 3)).toEqual({ code: "a  d", caret: 3 });
+  });
+});
+
+describe("agentInstructions", () => {
+  const reference = {
+    types: SCRIPT_TYPES_DTS,
+    template: SCRIPT_TEMPLATE,
+    timeoutSeconds: 60,
+    nodeVersion: "26.5.0",
+    memoryMb: 256,
+  };
+
+  it("is a self-contained brief that ends in a line of ===", () => {
+    const text = agentInstructions(reference);
+    expect(text).toContain("Amber is a self-hosted git backup service.");
+    expect(text).toContain("Node.js 26.5.0");
+    expect(text).toContain("killed after 60 seconds");
+    expect(text).toContain("256 MB");
+    expect(text).toContain("at most 5000 entries");
+    expect(text).toContain(SCRIPT_TYPES_DTS.trimEnd());
+    expect(text).toContain(SCRIPT_TEMPLATE.trimEnd());
+    expect(text).not.toContain("## This script");
+    expect(text.endsWith("\n===\n")).toBe(true);
+    expect(text.match(/^===$/gm)).toHaveLength(1);
+  });
+
+  it("is ASCII only, like everything else in the repo", () => {
+    expect([...agentInstructions(reference)].every((char) => char.charCodeAt(0) < 128)).toBe(true);
+  });
+
+  it("carries the draft's code and remove switch, but not an untouched template", () => {
+    const edited = agentInstructions(reference, {
+      code: "export default () => {};\n",
+      removeEnabled: true,
+    });
+    expect(edited).toContain('"Enable removing repos" is ON for this script.');
+    expect(edited).toContain("```js\nexport default () => {};\n```");
+
+    const untouched = agentInstructions(reference, {
+      code: SCRIPT_TEMPLATE,
+      removeEnabled: false,
+    });
+    expect(untouched).toContain('"Enable removing repos" is OFF for this script.');
+    expect(untouched).not.toContain("Its current code");
   });
 });

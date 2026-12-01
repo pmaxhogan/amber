@@ -691,7 +691,10 @@ runs on the server with network access and can add and delete backups.
 - Deleting a script keeps every repository it added; they become ordinary
   repositories (`script_id` NULL) that no script can remove.
 - API (all admin): `GET /api/scripts` (`{ rows }`), `GET /api/scripts/reference`
-  (`{ types, template, timeoutSeconds }`), `POST /api/scripts/check`,
+  (`{ types, template, timeoutSeconds, nodeVersion, memoryMb }`; the page builds
+  its "Copy agent instructions" brief for a coding agent from this alone, so
+  the brief cannot drift from the declarations and limits a run actually has),
+  `POST /api/scripts/check`,
   `POST /api/scripts`, `GET/PATCH/DELETE /api/scripts/:id`,
   `POST /api/scripts/:id/run` `{ dryRun? }` (answers the run),
   `GET /api/scripts/:id/runs` (`{ rows }`, newest first).

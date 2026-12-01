@@ -366,5 +366,9 @@ export const scriptReferenceSchema = z.object({
   types: z.string(),
   template: z.string(),
   timeoutSeconds: z.number().int().positive(),
+  /** The Node version a script runs on: the server's own, e.g. "26.5.0". */
+  nodeVersion: z.string(),
+  /** The heap ceiling of a run, in MB. */
+  memoryMb: z.number().int().positive(),
 });
 export type ScriptReference = z.infer<typeof scriptReferenceSchema>;
