@@ -111,6 +111,8 @@ describe("migrate", () => {
         "migrations",
         "push_subscriptions",
         "repos",
+        "script_runs",
+        "scripts",
         "settings",
         "sync_runs",
         "users",

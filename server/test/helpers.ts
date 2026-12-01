@@ -63,6 +63,8 @@ export async function createTempApp(
     cfAccessGetKey?: Parameters<typeof buildApp>[0]["cfAccessGetKey"];
     accessPolicyFetch?: Parameters<typeof buildApp>[0]["accessPolicyFetch"];
     now?: () => number;
+    /** Runs custom scripts without spawning a process. */
+    scriptSandbox?: Parameters<typeof buildApp>[0]["scriptSandbox"];
   } = {},
 ): Promise<TempApp> {
   const dir = mkdtempSync(join(tmpdir(), "amber-app-"));
@@ -102,6 +104,7 @@ export async function createTempApp(
       ? {}
       : { accessPolicyFetch: extra.accessPolicyFetch }),
     ...(extra.now === undefined ? {} : { now: extra.now }),
+    ...(extra.scriptSandbox === undefined ? {} : { scriptSandbox: extra.scriptSandbox }),
   });
 
   return {

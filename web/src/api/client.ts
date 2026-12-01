@@ -26,6 +26,12 @@ import {
   pushConfigSchema,
   pushSendResultSchema,
   scopeSettingsResponseSchema,
+  scriptCheckSchema,
+  scriptListResponseSchema,
+  scriptReferenceSchema,
+  scriptRunListResponseSchema,
+  scriptRunSchema,
+  scriptSaveResponseSchema,
   revokeGitResponseSchema,
   statusSchema,
   treePageSchema,
@@ -46,6 +52,7 @@ import {
   type BulkRepoAction,
   type CreateAccount,
   type CreateForge,
+  type CreateScriptInput,
   type Forge,
   type ForgeKind,
   type GitRemoteCredential,
@@ -58,11 +65,18 @@ import {
   type PushSendResult,
   type PushSubscribe,
   type RepoListQuery,
+  type Script,
+  type ScriptCheck,
+  type ScriptCheckRequest,
+  type ScriptReference,
+  type ScriptRun,
+  type ScriptSaveResponse,
   type SettingKey,
   type SettingScope,
   type Status,
   type UpdateAccount,
   type UpdateRepo,
+  type UpdateScript,
   type UpdateUser,
   type UserRefreshResponse,
   type UserRow,
@@ -475,6 +489,53 @@ export function createApiClient(options: ApiClientOptions = {}) {
     request(`/api/account-syncs/${id}/run`, { method: "POST" });
 
   // -------------------------------------------------------------------------
+  // Custom scripts (admin only; contract in shared/scriptTypes.ts)
+  // -------------------------------------------------------------------------
+
+  const listScripts = (signal?: AbortSignal): Promise<Script[]> =>
+    request("/api/scripts", { schema: scriptListResponseSchema, signal }).then((body) => body.rows);
+
+  /** What the editor shows beside the code: the types, the starter, the time limit. */
+  const getScriptReference = (signal?: AbortSignal): Promise<ScriptReference> =>
+    request("/api/scripts/reference", { schema: scriptReferenceSchema, signal });
+
+  /** Type check and dry run without saving. `scriptId` checks it as that script. */
+  const checkScript = (input: ScriptCheckRequest): Promise<ScriptCheck> =>
+    request("/api/scripts/check", { method: "POST", body: input, schema: scriptCheckSchema });
+
+  /**
+   * Code that does not type check is refused with a 400 `invalid` whose
+   * `details.diagnostics` lists the errors, and nothing is saved.
+   */
+  const createScript = (input: CreateScriptInput): Promise<ScriptSaveResponse> =>
+    request("/api/scripts", { method: "POST", body: input, schema: scriptSaveResponseSchema });
+
+  const updateScript = (id: number, input: UpdateScript): Promise<ScriptSaveResponse> =>
+    request(`/api/scripts/${id}`, {
+      method: "PATCH",
+      body: input,
+      schema: scriptSaveResponseSchema,
+    });
+
+  /** The repositories it added are kept, as ordinary repositories. */
+  const deleteScript = (id: number): Promise<void> =>
+    request(`/api/scripts/${id}`, { method: "DELETE" });
+
+  /** Answers when the run has finished. A real run applies what the script returned. */
+  const runScript = (id: number, dryRun: boolean): Promise<ScriptRun> =>
+    request(`/api/scripts/${id}/run`, {
+      method: "POST",
+      body: { dryRun },
+      schema: scriptRunSchema,
+    });
+
+  /** Newest first. */
+  const listScriptRuns = (id: number, signal?: AbortSignal): Promise<ScriptRun[]> =>
+    request(`/api/scripts/${id}/runs`, { schema: scriptRunListResponseSchema, signal }).then(
+      (body) => body.rows,
+    );
+
+  // -------------------------------------------------------------------------
   // Git remote
   // -------------------------------------------------------------------------
 
@@ -685,6 +746,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
     updateAccountSync,
     deleteAccountSync,
     runAccountSync,
+    listScripts,
+    getScriptReference,
+    checkScript,
+    createScript,
+    updateScript,
+    deleteScript,
+    runScript,
+    listScriptRuns,
     getGitRemote,
     enableGitRemote,
     rotateGitRemote,

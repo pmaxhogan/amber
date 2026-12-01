@@ -9,6 +9,7 @@ import { gitRemoteConfigRoutes } from "./gitRemoteConfig.ts";
 import { importRoutes } from "./imports.ts";
 import { pushRoutes } from "./push.ts";
 import { repoRoutes } from "./repos.ts";
+import { scriptRoutes } from "./scripts.ts";
 import { settingsRoutes } from "./settings.ts";
 import { statusRoutes } from "./status.ts";
 import { meRoutes } from "./me.ts";
@@ -52,4 +53,5 @@ export const apiRoutes: FastifyPluginAsync = async (app) => {
   await app.register(eventRoutes, {});
   await app.register(meRoutes);
   await app.register(userRoutes);
+  await app.register(scriptRoutes);
 };

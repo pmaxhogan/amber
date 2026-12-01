@@ -53,6 +53,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { title: "Account Sync", requires: "import" },
   },
   {
+    path: "/scripts",
+    name: "scripts",
+    component: () => import("../pages/ScriptsPage.vue"),
+    meta: { title: "Custom Scripts", requires: "admin" },
+  },
+  {
     path: "/settings",
     name: "settings",
     component: () => import("../pages/SettingsPage.vue"),
@@ -100,6 +106,7 @@ export const NAV_LINKS: NavLink[] = [
     requires: ["import_private", "manage_forges"],
   },
   { to: "/account-sync", label: "Account Sync", icon: "sync", requires: "import" },
+  { to: "/scripts", label: "Custom Scripts", icon: "code", requires: "admin" },
   { to: "/settings", label: "Settings", icon: "settings", requires: "manage_settings" },
   { to: "/git-remote", label: "Git Remote", icon: "remote", requires: "git" },
   { to: "/users", label: "Users", icon: "users", requires: "admin" },

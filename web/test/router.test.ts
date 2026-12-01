@@ -30,6 +30,19 @@ describe("router config", () => {
     expect(NAV_LINKS.map((link) => link.to)).toEqual(pagePaths);
   });
 
+  it("puts Custom Scripts right after Account Sync, for the admin only", () => {
+    const index = NAV_LINKS.findIndex((link) => link.to === "/scripts");
+    expect(NAV_LINKS[index - 1]?.to).toBe("/account-sync");
+    expect(NAV_LINKS[index]).toEqual({
+      to: "/scripts",
+      label: "Custom Scripts",
+      icon: "code",
+      requires: "admin",
+    });
+    const route = routes.find((entry) => entry.name === "scripts");
+    expect(route?.meta).toEqual({ title: "Custom Scripts", requires: "admin" });
+  });
+
   it("catches unknown paths and redirects home", () => {
     const fallback = routes[routes.length - 1];
     expect(fallback?.path).toBe("/:pathMatch(.*)*");

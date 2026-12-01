@@ -6,6 +6,9 @@ import {
   makeMe,
   makeRepo,
   makeRun,
+  makeScript,
+  makeScriptPlan,
+  makeScriptRun,
   makeStatus,
   makeUserRow,
 } from "./helpers/stubApi.ts";
@@ -332,6 +335,148 @@ describe("account syncs", () => {
     const removed = harness(null, 204);
     await removed.api.deleteAccountSync(1);
     expect(removed.calls[0]).toMatchObject({ url: "/api/account-syncs/1", method: "DELETE" });
+  });
+});
+
+describe("custom scripts", () => {
+  const script = makeScript();
+  const run = makeScriptRun({
+    plan: makeScriptPlan({
+      add: [{ url: "https://github.com/nodejs/node", paused: false, settings: {} }],
+      update: [
+        {
+          repoId: 4,
+          url: "https://github.com/a/b",
+          changes: [{ field: "paused", from: false, to: true }],
+        },
+      ],
+      remove: [{ repoId: 5, url: "https://github.com/c/d", diskUsageBytes: null }],
+      skipped: [{ ref: "nope", reason: "Not a repository URL." }],
+      removeIgnored: 1,
+    }),
+  });
+
+  it("unwraps the rows envelope on list", async () => {
+    const { api, calls } = harness({ rows: [script] });
+    await expect(api.listScripts()).resolves.toEqual([script]);
+    expect(calls[0]).toMatchObject({ url: "/api/scripts", method: "GET" });
+  });
+
+  it("reads the editor reference", async () => {
+    const body = {
+      types: "interface AmberRepo {}",
+      template: "export default () => {}",
+      timeoutSeconds: 60,
+    };
+    const { api, calls } = harness(body);
+    await expect(api.getScriptReference()).resolves.toEqual(body);
+    expect(calls[0]?.url).toBe("/api/scripts/reference");
+  });
+
+  it("checks code without saving, as a script when it has an id", async () => {
+    const { api, calls } = harness({ diagnostics: [], run: { ...run, id: null } });
+    const check = await api.checkScript({ code: "x", scriptId: 3, removeEnabled: true });
+    expect(check.run?.id).toBeNull();
+    expect(check.run?.plan?.removeIgnored).toBe(1);
+    expect(calls[0]).toMatchObject({
+      url: "/api/scripts/check",
+      method: "POST",
+      body: { code: "x", scriptId: 3, removeEnabled: true },
+    });
+  });
+
+  it("reads a check that found errors and so ran nothing", async () => {
+    const { api } = harness({
+      diagnostics: [{ line: 2, column: 5, message: "Cannot find name 'x'." }],
+      run: null,
+    });
+    await expect(api.checkScript({ code: "x" })).resolves.toMatchObject({
+      diagnostics: [{ line: 2, column: 5 }],
+      run: null,
+    });
+  });
+
+  it("creates and updates, answering with the script and its dry run", async () => {
+    const created = harness({ script, check: { diagnostics: [], run } }, 201);
+    const input = {
+      name: "Node mirrors",
+      code: "export default () => {}",
+      intervalMinutes: 60,
+      enabled: false,
+      removeEnabled: false,
+    };
+    await expect(created.api.createScript(input)).resolves.toMatchObject({
+      script: { uid: script.uid },
+      check: { run: { dryRun: true } },
+    });
+    expect(created.calls[0]).toMatchObject({ url: "/api/scripts", method: "POST", body: input });
+
+    // A rename changes nothing a dry run depends on, so there is no check.
+    const patched = harness({ script: { ...script, name: "Renamed" }, check: null });
+    await expect(patched.api.updateScript(1, { name: "Renamed" })).resolves.toMatchObject({
+      check: null,
+    });
+    expect(patched.calls[0]).toMatchObject({
+      url: "/api/scripts/1",
+      method: "PATCH",
+      body: { name: "Renamed" },
+    });
+  });
+
+  it("keeps the diagnostics of a refused save on the error", async () => {
+    const diagnostics = [{ line: 1, column: 1, message: "Unexpected token" }];
+    const { api } = harness(
+      {
+        error: "invalid",
+        message: "The script has errors, so it was not saved.",
+        details: { diagnostics },
+      },
+      400,
+    );
+    const error = (await api
+      .updateScript(1, { code: "(" })
+      .catch((cause: unknown) => cause)) as ApiClientError;
+    expect(error.problem).toBe("invalid");
+    expect(error.status).toBe(400);
+    expect(error.details).toEqual({ diagnostics });
+  });
+
+  it("runs for real or dry, and says so in the body", async () => {
+    const real = harness(
+      makeScriptRun({
+        trigger: "manual",
+        dryRun: false,
+        applied: { added: 1, updated: 0, removed: 0, failed: [{ ref: "u", reason: "r" }] },
+      }),
+    );
+    await expect(real.api.runScript(1, false)).resolves.toMatchObject({
+      applied: { added: 1, failed: [{ ref: "u" }] },
+    });
+    expect(real.calls[0]).toMatchObject({
+      url: "/api/scripts/1/run",
+      method: "POST",
+      body: { dryRun: false },
+    });
+
+    const dry = harness(run);
+    await dry.api.runScript(1, true);
+    expect(dry.calls[0]?.body).toEqual({ dryRun: true });
+
+    const busy = harness({ error: "conflict", message: "This script is already running." }, 409);
+    await expect(busy.api.runScript(1, false)).rejects.toMatchObject({
+      status: 409,
+      problem: "conflict",
+    });
+  });
+
+  it("lists runs and deletes", async () => {
+    const runs = harness({ rows: [run] });
+    await expect(runs.api.listScriptRuns(1)).resolves.toHaveLength(1);
+    expect(runs.calls[0]?.url).toBe("/api/scripts/1/runs");
+
+    const removed = harness(null, 204);
+    await removed.api.deleteScript(1);
+    expect(removed.calls[0]).toMatchObject({ url: "/api/scripts/1", method: "DELETE" });
   });
 });
 

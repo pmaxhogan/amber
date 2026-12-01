@@ -53,6 +53,7 @@ const PATHS: Record<string, string> = {
   maximize: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
   restore: "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
   chevron: "m6 9 6 6 6-6",
+  code: "m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16",
 };
 
 const props = withDefaults(

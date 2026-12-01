@@ -78,7 +78,7 @@ function stripDotGit(path: string): string {
   return path;
 }
 
-function buildCanonicalUrl(
+export function buildCanonicalUrl(
   protocol: SupportedProtocol,
   host: string,
   port: number | null,

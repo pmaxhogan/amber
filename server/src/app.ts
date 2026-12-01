@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
 import type { Health } from "@amber/shared";
 import Fastify, { type FastifyInstance, type RawServerDefault } from "fastify";
 import type { Logger } from "pino";
@@ -9,6 +10,13 @@ import { bootstrapAdmin } from "./domain/users.ts";
 import { createPushNotifier, type PushNotifier, type PushSender } from "./notify/push.ts";
 import { gitRemotePlugin } from "./gitremote/routes.ts";
 import { apiRoutes } from "./routes/index.ts";
+import { createBackupFileRemover } from "./routes/repos.ts";
+import {
+  createNodeSandbox,
+  killLiveScriptProcesses,
+  type ScriptSandbox,
+} from "./scripts/sandbox.ts";
+import { createScriptService, type ScriptService } from "./scripts/service.ts";
 import { AccessPolicy, type PolicyFetch, type PolicySource } from "./security/accessPolicy.ts";
 import {
   assertRouteDeclaresAuthz,
@@ -43,6 +51,8 @@ export interface AppContext {
   version: string;
   scheduler?: SchedulerHandle;
   push: PushNotifier;
+  /** Custom scripts: storage, the check on save, and runs. Admin only. */
+  scripts: ScriptService;
   /**
    * The Access policy reader and THE MEMBERSHIP RULE. The git remote calls
    * `policy.membership(email)` for every non-admin identity, exactly as the
@@ -70,6 +80,8 @@ export interface BuildAppDeps {
   events?: EventBus;
   version?: string;
   scheduler?: SchedulerHandle;
+  /** Test seam: runs a custom script without spawning a process. */
+  scriptSandbox?: ScriptSandbox;
   /** Test seam: replaces the HTTP call to the browser push service. */
   pushSender?: PushSender;
   /** Test seam for the CF Access JWKS. Omitted in production. */
@@ -140,12 +152,23 @@ export async function buildApp(deps: BuildAppDeps): Promise<AmberApp> {
     publicOrigin: deps.config.publicOrigin,
     ...(deps.pushSender === undefined ? {} : { send: deps.pushSender }),
   });
+  const scripts = createScriptService({
+    db: deps.db,
+    log: deps.log,
+    events,
+    // The child reads nothing from disk, so where it starts does not matter;
+    // it only has to exist.
+    sandbox: deps.scriptSandbox ?? createNodeSandbox({ cwd: tmpdir() }),
+    removeFiles: createBackupFileRemover(config),
+    now,
+  });
   const ctx: AppContext = {
     config: deps.config,
     log: deps.log,
     db: deps.db,
     events,
     push,
+    scripts,
     policy,
     now,
     routes: [],
@@ -176,6 +199,8 @@ export async function buildApp(deps: BuildAppDeps): Promise<AmberApp> {
   policy.start();
   app.addHook("onClose", async () => {
     policy.stop();
+    // A script still running at shutdown is abandoned: nothing of its run was applied yet.
+    killLiveScriptProcesses();
   });
 
   // The sync engine only knows the bus; the notifier listens there for gone

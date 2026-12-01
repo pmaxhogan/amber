@@ -94,17 +94,24 @@ server/src/
   gitremote/throttle.ts   # per-IP failure throttle
   web.ts                  # serves the built SPA + client-route fallback
   notify/push.ts          # web push: VAPID keys, subscriptions, gone notifications
+  scripts/sandbox.ts      # runs a custom script in a locked-down node child process
+  scripts/typecheck.ts    # checkJs type check of a script against its declared types
+  scripts/inputs.ts       # the two arguments a script is called with
+  scripts/plan.ts         # a script's output -> what would change (dry run == real run)
+  scripts/service.ts      # script CRUD, check on save, runs, applying a plan
+  scripts/timer.ts        # the tick that runs due scripts
   export/archive.ts       # zip/tar.gz/7z streaming of source, git-archive, file listing
   browse/*.ts             # read-only repository browser: refs, contents, raw, history, diffs
   routes/*.ts             # REST routes per resource (thin; call domain/*): repos,
                           #   imports, forges, accounts, accountSyncs, settings, me, users,
+                          #   scripts (admin only),
                           #   gitRemoteConfig (the caller's own credential + kill switch),
                           #   push, status, events, browse, exports
   events.ts               # SSE broadcaster for live UI updates
 web/src/
   main.ts, App.vue, router/ (route guards read the me store), stores/ (me, status,
-  events, theme), pages/ (Repos, Import, Accounts, AccountSync, Settings, GitRemote,
-  Users, Removed, About), components/ (CapBanner, AccessScreen, ...), lib/ownership.ts, theme/
+  events, theme), pages/ (Repos, Import, Accounts, AccountSync, Scripts, Settings,
+  GitRemote, Users, Removed, About), components/ (CapBanner, AccessScreen, ...), lib/ownership.ts, theme/
   components/browse/      # the Browse tab of the repo drawer
   lib/markdown/           # hostile markdown -> sanitized, sandboxed frame document
   theme/amber-preset.ts   # PrimeVue theme preset, dark-first amber palette
@@ -281,6 +288,23 @@ Tables (columns abridged; all tables get `created_at`, `updated_at` ints, epoch 
 - `users` (migration 010): one row per identity Amber has admitted; exactly one is
   the admin. Columns and the full multi-user model are under "Multi-user access
   control". Rows are never deleted.
+- `scripts` (migration 012; see "Custom scripts"): `id` PK AUTOINCREMENT, `uid`
+  TEXT UNIQUE (the id a script is assigned at creation and sees as its own: 12
+  random lower-case alphanumerics, never reused), `name`, `code` TEXT, `enabled`
+  0/1 (runs on its schedule; default 0), `remove_enabled` 0/1 ("Enable removing
+  repos"; default 0), `interval_minutes` (>= 1, default 1440), `next_run_at`,
+  `last_run_at`, `last_error` TEXT NULL (of the last real run).
+- `script_runs` (migration 012): `id` PK, `script_id` FK CASCADE, `trigger`
+  ('schedule'|'manual'|'dry_run'), `started_at`, `finished_at`, `outcome`
+  ('success'|'error'), `error` TEXT NULL, `logs` TEXT (the script's console
+  output, capped), `logs_truncated` 0/1, `plan` TEXT NULL and `applied` TEXT
+  NULL (JSON). Retention: the newest 50 per script.
+- `repos.script_id` (migration 012): FK `scripts` ON DELETE SET NULL. The script
+  that ADDED the repo, set once when that script's run creates the row and never
+  on a row that already existed. It is the only thing a script's removal is
+  checked against. `repos.origin` is untouched (its CHECK cannot be widened
+  without rebuilding `repos`, and a rebuild fires every ON DELETE action
+  pointing at it), so a script's repo has origin 'manual'.
 - `kv`: `key` TEXT PK, `value` TEXT. Uses: the git remote kill switch
   (`git_remote.enabled`; credentials are per user, on the `users` row), the cached
   access policy (`access_policy.emails`, `access_policy.fetched_at`), the web push
@@ -538,6 +562,139 @@ directory names never collide regardless of sanitization overlaps.
   forge. Other forges' providers report `stars: null`.
 - Every sync records a `sync_runs` row + updates repo denormalized fields +
   `disk_usage_bytes` (recursive du, after the fetch) and emits an SSE event.
+
+## Custom scripts (scripts/*.ts, routes/scripts.ts)
+
+The admin's own JavaScript, run on a schedule, that decides what Amber backs
+up: "every repository on this list", "whatever this API returns today". Admin
+only and not delegable (every route is `authz: "admin"`): a script is code that
+runs on the server with network access and can add and delete backups.
+
+- THE CONTRACT is `shared/src/scriptTypes.ts`. A script is an ES module that
+  default-exports ONE function, sync or async, called with two arguments:
+  - `mine`: every repository THIS script added, in full (state, schedule,
+    last error, gone, stars, the effective per-repository settings and the
+    overrides stored on the repository itself).
+  - `context`: `script` (`id`, `name`, `intervalMinutes`, `removeEnabled`),
+    `now`, `dryRun`, and `repos`: every repository Amber backs up with what
+    the Repos page shows (url, host, path, state, visibility, stars, fork
+    parent, gone, last sync, size, and `scriptId`, the id of the script that
+    added it, or null). A script runs as the admin and so sees every repo. It
+    is never given a credential, an account, an owner's email, or the error
+    text of a repository it did not add.
+  It returns `{ upsert?, remove? }`, or nothing to change nothing. `upsert`
+  entries are a URL string or `{ url, paused?, settings? }`; `remove` entries
+  are a URL or a repo id. The declarations a script is checked against
+  (`SCRIPT_TYPES_DTS`) are served by `GET /api/scripts/reference` and shown
+  beside the editor; a test builds real inputs and type checks them against
+  those declarations so the two cannot drift.
+- TYPE CHECK (`scripts/typecheck.ts`). On every save and check the code is
+  compiled by the TypeScript compiler in `checkJs` mode, in memory, against
+  those declarations plus the `webworker` library (fetch, URL, console,
+  timers; no `document`, and no Node globals or `node:` imports, which the
+  sandbox would refuse anyway). A harness file assigns the script's default
+  export to `AmberScript`, so a missing default export, a wrong signature or
+  a wrong return shape is caught even in a script with no JSDoc; a script that
+  annotates itself is checked inside as well. Any error refuses the save
+  (400 `invalid` with `details.diagnostics`, 1-based line and column) and
+  nothing is stored. `typescript` is a RUNTIME dependency of the server for
+  this, loaded on first use. The compiler runs in the server process, not in
+  the sandbox, so its file access is closed off: the compiler host serves the
+  three in-memory files and TypeScript's own bundled `lib.*.d.ts` and nothing
+  else, so an `import` or `/// <reference path>` naming an absolute or UNC
+  path opens no file and its contents cannot come back in a diagnostic. The
+  check has no timeout of its own; the compiler's instantiation limits are
+  what bound a pathological script, which is accepted for admin-written code.
+- NAMES IN A PLAN. An entry that comes to nothing is listed in the plan by
+  what the script wrote, and the plan is stored and shown. Everything before
+  the `@` of a URL's authority is masked there (`entryRef`), so a script that
+  returns `https://user:token@host/x` does not put the token in the history.
+- SANDBOX (`scripts/sandbox.ts`). Each run is a fresh child process: this
+  same Node binary under its permission model, `node --permission --allow-net`,
+  so the child has the network and nothing else: no filesystem (read or
+  write), no child processes, no workers, no addons, no WASI, no inspector.
+  It needs no read grant even for itself: the runner is passed with `--eval`,
+  and the script and its arguments arrive as JSON on stdin and are imported
+  from a `data:` URL. The environment is NOT inherited (a script with the
+  network and `AMBER_SECRET_KEY` in `process.env` could post it anywhere);
+  the child gets an empty one. `console.*` is routed to stderr and captured
+  (256 KiB, then truncated with a flag); stdout carries exactly one line, the
+  result (8 MiB cap). A run is killed after 60 seconds, its heap is capped at
+  256 MB, and children still running at shutdown are killed. `--allow-net`
+  exists from Node 25; on Node 24 `--permission` does not restrict the
+  network at all, so the flag is passed only where Node knows it.
+  ACCEPTED LIMITS: Node documents its permission model as a seatbelt for
+  trusted code, not a boundary against a hostile author, and that is how it
+  is used here: the author is the admin, who already controls the machine.
+  And a script reaches whatever Amber's network position reaches, the LAN
+  included, like an unrestricted forge. Neither is acceptable for code from
+  anyone but the admin, which is why no permission grants this feature.
+- ONE PLAN (`scripts/plan.ts`). `planScript` turns an output into what would
+  change, reading the database and writing nothing. The dry run returns that
+  plan; a real run applies that same plan. So the preview cannot disagree
+  with the run about what an output means. The rules:
+  - The output is validated as a whole first (strict zod: an unknown key such
+    as `upserts`, a wrong type, more than 5000 entries in a list, a setting
+    value the registry refuses or a key not storable on a repository). An
+    invalid output, like a script that throws, times out or runs out of
+    memory, is a FAILED run that applies NOTHING.
+  - ADD: an upsert of a URL Amber does not have. The URL is anything the
+    Import page accepts for one repository, parsed and vetted by the same
+    code (`previewImport`). A whole-namespace URL (`github.com/nodejs`) is
+    refused here: it would create an account sync the script could never
+    remove and whose repos would not be the script's.
+  - UPDATE: an upsert of a repository this script added changes exactly the
+    fields it names that differ: `paused`, and per-repository `settings`
+    (the repo-scope keys of the settings registry; null clears an override).
+    Omitted fields are left alone, and an entry with nothing to change counts
+    as unchanged.
+  - An upsert of a repository ANYTHING ELSE added (a person, an account
+    sync, another script) changes nothing and is reported as skipped. This
+    is the idempotent-import rule: naming a repo is never a way to take it
+    over or reconfigure it.
+  - REMOVE is unconditional (the row and the backup files; a gone repository
+    is not spared) but only for a repository this script added, and only
+    while the script's "Enable removing repos" switch (`remove_enabled`) is
+    on. It is off by default, and while it is off the remove list is IGNORED
+    whatever is in it: the plan only counts the entries (`removeIgnored`).
+    A repo listed in both lists is kept. The foreseeable accident is a script
+    whose source list comes back empty one day and so "removes" everything it
+    ever added; the switch makes that an explicit choice per script.
+- APPLYING (`scripts/service.ts`). Adds go through `commitImport` as the
+  admin, so host vetting, the egress rule and "already backed up" behave as on
+  the Import page, and everything a script adds is owned by the admin. A repo
+  becomes a script's in exactly one place: when that commit reports `created`
+  (never `updated`). Ownership and the switch are re-read from the database
+  at the moment of each write (`WHERE id = ? AND script_id = ?`), not trusted
+  from the plan. Entries are independent once the output was valid: one
+  refused import or failed delete is reported in `applied.failed` and the rest
+  still happens. A removal publishes `repo.deleted` to the audience computed
+  before the row went away and is logged at warn. A script deleted while it
+  runs applies nothing.
+- SAVING. `POST /api/scripts` and a `PATCH` that changes the code type check
+  first. A save then DRY-RUNS the script and answers `{ script, check }` with
+  the plan, so every save shows what the script would do; the dry run is
+  recorded in the history. A `PATCH` that changes neither the code nor the
+  remove switch answers `check: null`. `POST /api/scripts/check` does the
+  same for code that is not saved (as an existing script when `scriptId` is
+  given, so `mine` is real) and records nothing. A dry run still runs the
+  code, network included; `context.dryRun` tells the script.
+- SCHEDULE (`scripts/timer.ts`). A script has `enabled` (default OFF: a new
+  script is reviewed through its dry run before it runs alone) and
+  `interval_minutes`. A 60 second tick of its own runs the due ones in turn;
+  it does not share the account sync tick, whose in-flight gate a slow script
+  would hold shut. Enabling a script that never ran makes it due at once.
+  After a real run the next is one interval later, or after at most 60
+  minutes when the run failed. One run of a script at a time: a second is a
+  409, and the tick skips it. "Run now" works on a disabled script and does
+  not schedule it.
+- Deleting a script keeps every repository it added; they become ordinary
+  repositories (`script_id` NULL) that no script can remove.
+- API (all admin): `GET /api/scripts` (`{ rows }`), `GET /api/scripts/reference`
+  (`{ types, template, timeoutSeconds }`), `POST /api/scripts/check`,
+  `POST /api/scripts`, `GET/PATCH/DELETE /api/scripts/:id`,
+  `POST /api/scripts/:id/run` `{ dryRun? }` (answers the run),
+  `GET /api/scripts/:id/runs` (`{ rows }`, newest first).
 
 ## Hardened git spawn wrapper (sync/gitCli.ts)
 
@@ -838,6 +995,7 @@ Rules that make it safe:
     `{ sent, failed }`). A device's `lastError` is one of a few fixed
     categories, never the push service's status or body.
   - `GET /api/repos/:id/browse/*` - see "Repository browser".
+  - `/api/scripts*` - see "Custom scripts". Admin only.
   - `GET /api/status` - version, queue depth, active syncs, totals (repos, gone
     repos, disk, filtered to what the caller can view), breaker state,
     insecure-mode flag.
@@ -1658,7 +1816,14 @@ Everything not deployment-fundamental is a DB setting managed in the UI, not env
   setup instructions when the three CF variables are missing; per user the
   last seen time, repo count, usage against cap, whether a git password exists,
   a cap editor, one toggle per permission, "Revoke git password" and "Adopt
-  repos"), About/Status. The Repos list adds an owner column and an owner
+  repos"), Custom Scripts (admin only: the list with each script's id,
+  schedule, repo count and last run; an editor with a plain monospace textarea
+  - no editor library, the app's CSP forbids evaluated script - the "Run on a
+  schedule" and "Enable removing repos" switches, the interval, the type
+  reference, Check and Save; after either, the diagnostics or the dry run's
+  plan: what it would add, update and remove, what it skipped and why, and the
+  script's console output; Run now, Dry run, and the run history),
+  About/Status. The Repos list adds an owner column and an owner
   filter for the admin and a private/public marker; the detail drawer hides
   Sync, Pause/Resume, Delete and Settings from a viewer who may not change the
   repo.

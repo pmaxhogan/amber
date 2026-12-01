@@ -7,6 +7,9 @@ import {
   type GitRemoteMe,
   type Me,
   type Permissions,
+  type Script,
+  type ScriptPlan,
+  type ScriptRun,
   type Status,
   type SyncRun,
   type UserRow,
@@ -49,6 +52,18 @@ export function stubApi(overrides: Partial<ApiClient> = {}): ApiClient {
     updateAccountSync: vi.fn(),
     deleteAccountSync: vi.fn().mockResolvedValue(undefined),
     runAccountSync: vi.fn().mockResolvedValue(undefined),
+    listScripts: vi.fn().mockResolvedValue([]),
+    getScriptReference: vi.fn().mockResolvedValue({
+      types: "interface AmberRepo {}",
+      template: "export default async function (mine, context) {}\n",
+      timeoutSeconds: 60,
+    }),
+    checkScript: vi.fn().mockResolvedValue({ diagnostics: [], run: makeScriptRun() }),
+    createScript: vi.fn(),
+    updateScript: vi.fn(),
+    deleteScript: vi.fn().mockResolvedValue(undefined),
+    runScript: vi.fn().mockResolvedValue(makeScriptRun()),
+    listScriptRuns: vi.fn().mockResolvedValue([]),
     getGitRemote: vi.fn().mockResolvedValue(makeGitRemote()),
     enableGitRemote: vi.fn(),
     rotateGitRemote: vi.fn(),
@@ -184,6 +199,55 @@ export function makeAccountSync(overrides: Partial<AccountSyncRow> = {}): Accoun
     reposDiscovered: 12,
     createdAt: 1_690_000_000_000,
     updatedAt: 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+export function makeScript(overrides: Partial<Script> = {}): Script {
+  return {
+    id: 1,
+    uid: "k3j9x0abcd12",
+    name: "Node mirrors",
+    code: "export default async function () {}\n",
+    enabled: false,
+    removeEnabled: false,
+    intervalMinutes: 1440,
+    nextRunAt: null,
+    lastRunAt: 1_700_000_000_000,
+    lastError: null,
+    repoCount: 3,
+    createdAt: 1_690_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+export function makeScriptPlan(overrides: Partial<ScriptPlan> = {}): ScriptPlan {
+  return {
+    add: [],
+    update: [],
+    remove: [],
+    unchanged: 0,
+    skipped: [],
+    removeIgnored: 0,
+    ...overrides,
+  };
+}
+
+/** A successful dry run that would change nothing, unless overridden. */
+export function makeScriptRun(overrides: Partial<ScriptRun> = {}): ScriptRun {
+  return {
+    id: 1,
+    trigger: "dry_run",
+    dryRun: true,
+    startedAt: 1_700_000_000_000,
+    finishedAt: 1_700_000_002_000,
+    outcome: "success",
+    error: null,
+    logs: "",
+    logsTruncated: false,
+    plan: makeScriptPlan(),
+    applied: null,
     ...overrides,
   };
 }

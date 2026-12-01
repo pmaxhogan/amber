@@ -229,7 +229,7 @@ test("friend A sees only the navigation their permissions allow", async () => {
   for (const label of ["Repos", "Import", "Account Sync", "Git Remote", "About"]) {
     await expect(nav.getByRole("link", { name: label })).toBeVisible();
   }
-  for (const label of ["Users", "Settings", "Removed", "Forges & Accounts"]) {
+  for (const label of ["Users", "Settings", "Removed", "Forges & Accounts", "Custom Scripts"]) {
     await expect(nav.getByRole("link", { name: label })).toHaveCount(0);
   }
 

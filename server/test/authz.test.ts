@@ -91,6 +91,15 @@ const EXPECTED: Record<string, AuthzRequirement> = {
   "PATCH /api/users/:id": "admin",
   "POST /api/users/:id/adopt-repos": "admin",
   "POST /api/users/:id/revoke-git": "admin",
+  "GET /api/scripts": "admin",
+  "GET /api/scripts/reference": "admin",
+  "POST /api/scripts/check": "admin",
+  "POST /api/scripts": "admin",
+  "GET /api/scripts/:id": "admin",
+  "PATCH /api/scripts/:id": "admin",
+  "DELETE /api/scripts/:id": "admin",
+  "POST /api/scripts/:id/run": "admin",
+  "GET /api/scripts/:id/runs": "admin",
 };
 
 let temp: TempApp;

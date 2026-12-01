@@ -7,6 +7,7 @@ import { openDb } from "./db/db.ts";
 import { EventBus } from "./events.ts";
 import { createConsoleLogger, createLogger } from "./logging.ts";
 import { createBackupFileRemover } from "./routes/repos.ts";
+import { startScriptTimer } from "./scripts/timer.ts";
 import { ensureGitRuntime } from "./sync/gitCli.ts";
 import { Scheduler } from "./sync/scheduler.ts";
 import { APP_VERSION } from "./version.ts";
@@ -58,6 +59,8 @@ async function main(): Promise<void> {
     events,
   });
 
+  const scriptTimer = startScriptTimer({ scripts: app.amber.scripts, log });
+
   const reminder = config.insecureMode
     ? setInterval(() => {
         log.warn(INSECURE_BANNER);
@@ -77,6 +80,7 @@ async function main(): Promise<void> {
       clearInterval(reminder);
     }
     accountSync.stop();
+    scriptTimer.stop();
     void app
       .close()
       .then(() => scheduler.stop())

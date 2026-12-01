@@ -40,6 +40,7 @@ describe("navigation gating", () => {
     const { wrapper } = await mountApp(makeMe());
     expect(navLabels(wrapper)).toEqual(NAV_LINKS.map((link) => link.label));
     expect(navLabels(wrapper)).toContain("Users");
+    expect(navLabels(wrapper)).toContain("Custom Scripts");
   });
 
   it("gives a default user Repos, Import, Account Sync, Git Remote and About", async () => {
@@ -64,13 +65,14 @@ describe("navigation gating", () => {
     expect(navLabels(wrapper)).toContain("Settings");
     expect(navLabels(wrapper)).toContain("Removed");
     expect(navLabels(wrapper)).not.toContain("Users");
+    expect(navLabels(wrapper)).not.toContain("Custom Scripts");
   });
 });
 
 describe("route gating", () => {
   it("sends a user without the permission to / when they go to a gated page", async () => {
     const { router, wrapper } = await mountApp(makeUser(), "/");
-    for (const path of ["/removed", "/accounts", "/settings", "/users"]) {
+    for (const path of ["/removed", "/accounts", "/settings", "/users", "/scripts"]) {
       await router.push(path);
       await flush();
       expect(router.currentRoute.value.path).toBe("/");
@@ -91,6 +93,21 @@ describe("route gating", () => {
     await flush(5);
     expect(router.currentRoute.value.path).toBe("/users");
     expect(wrapper.find(".amber-main h1").text()).toBe("Users");
+  });
+
+  it("lets the admin reach Custom Scripts", async () => {
+    const { router, wrapper } = await mountApp(makeMe(), "/");
+    await router.push("/scripts");
+    await flush(5);
+    expect(router.currentRoute.value.path).toBe("/scripts");
+    expect(wrapper.find(".amber-main h1").text()).toBe("Custom Scripts");
+  });
+
+  it("guards a non-admin from Custom Scripts even with manage_settings", async () => {
+    const { router } = await mountApp(makeUser({ manage_settings: true }), "/");
+    await router.push("/scripts");
+    await flush();
+    expect(router.currentRoute.value.path).toBe("/");
   });
 
   it("moves a user off a gated page when identity arrives after the route resolved", async () => {

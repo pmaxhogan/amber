@@ -15,6 +15,7 @@ const ROUTES = [
   "/import",
   "/accounts",
   "/account-sync",
+  "/scripts",
   "/settings",
   "/git-remote",
   "/about",

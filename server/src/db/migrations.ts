@@ -656,6 +656,62 @@ ALTER TABLE repos ADD COLUMN stars_checked_at INTEGER NULL;
 ALTER TABLE sync_runs ADD COLUMN stars INTEGER NULL CHECK (stars IS NULL OR stars >= 0);
 `;
 
+/**
+ * 012: custom scripts. The admin's own JavaScript, run in a sandbox on a
+ * schedule, that returns repositories to add, update and remove
+ * (server/src/scripts).
+ *
+ * `uid` is the id a script is given at creation and sees as its own. It is
+ * random rather than the row id because SQLite hands a deleted row's id to
+ * the next insert only without AUTOINCREMENT, and nothing should depend on
+ * remembering which of the two a table uses.
+ *
+ * `repos.script_id` is what "added by this script" means, and the only thing
+ * a removal is ever checked against. It is set once, when a script's run
+ * creates the row, and never on a repository that already existed. Deleting a
+ * script keeps its repositories: the column goes NULL and they become
+ * ordinary ones. `repos.origin` is left alone: it carries a CHECK that cannot
+ * be widened without rebuilding `repos`, and a rebuild fires every ON DELETE
+ * action that points at it (see 004).
+ */
+const customScripts = `
+CREATE TABLE scripts (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid              TEXT    NOT NULL UNIQUE,
+  name             TEXT    NOT NULL,
+  code             TEXT    NOT NULL,
+  enabled          INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+  remove_enabled   INTEGER NOT NULL DEFAULT 0 CHECK (remove_enabled IN (0, 1)),
+  interval_minutes INTEGER NOT NULL DEFAULT 1440 CHECK (interval_minutes >= 1),
+  next_run_at      INTEGER NULL,
+  last_run_at      INTEGER NULL,
+  last_error       TEXT    NULL,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+CREATE INDEX idx_scripts_due ON scripts (next_run_at) WHERE enabled = 1;
+
+CREATE TABLE script_runs (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  script_id      INTEGER NOT NULL REFERENCES scripts (id) ON DELETE CASCADE,
+  trigger        TEXT    NOT NULL CHECK (trigger IN ('schedule', 'manual', 'dry_run')),
+  started_at     INTEGER NOT NULL,
+  finished_at    INTEGER NOT NULL,
+  outcome        TEXT    NOT NULL CHECK (outcome IN ('success', 'error')),
+  error          TEXT    NULL,
+  logs           TEXT    NOT NULL DEFAULT '',
+  logs_truncated INTEGER NOT NULL DEFAULT 0 CHECK (logs_truncated IN (0, 1)),
+  plan           TEXT    NULL,
+  applied        TEXT    NULL,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+CREATE INDEX idx_script_runs_script ON script_runs (script_id, id DESC);
+
+ALTER TABLE repos ADD COLUMN script_id INTEGER NULL REFERENCES scripts (id) ON DELETE SET NULL;
+CREATE INDEX idx_repos_script ON repos (script_id) WHERE script_id IS NOT NULL;
+`;
+
 export const migrations: readonly Migration[] = [
   { name: "001_initial", sql: initial },
   { name: "002_starred_sync", sql: starredSync },
@@ -668,4 +724,5 @@ export const migrations: readonly Migration[] = [
   { name: "009_owner_gone", sql: ownerGone },
   { name: "010_users", sql: users },
   { name: "011_stars", sql: stars },
+  { name: "012_custom_scripts", sql: customScripts },
 ];

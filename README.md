@@ -22,6 +22,10 @@ out as a read-only git remote.
 - **Trending discovery.** Add a trending sync and Amber backs up the top N
   most-starred new GitHub repositories every day, before they can be taken
   down. Nothing it adds is ever removed.
+- **Custom scripts.** Write a few lines of JavaScript that decide what gets
+  backed up: fetch a list from anywhere and return the repositories to add,
+  update or remove. Scripts run sandboxed on a schedule, are type checked, and
+  show a dry run of their changes every time you save. Admin only.
 - **Know when something disappears.** A repository that had synced and then
   stays unfetchable for hours, or that GitHub takes down over a DMCA notice,
   lands on the Removed page (which says whether just the repository went or
