@@ -31,6 +31,29 @@ describe("typecheckScript", () => {
     );
   });
 
+  it("accepts forkSync in every form, and reads it back from mine", async () => {
+    const code = `export default (mine) => {
+      const on = mine.filter((repo) => repo.forkSync?.enabled === true).length;
+      console.log(on, mine[0]?.forkSync?.maxForks);
+      return {
+        upsert: [
+          { url: "https://github.com/a/b", forkSync: true },
+          { url: "https://github.com/a/c", forkSync: false },
+          { url: "https://github.com/a/d", forkSync: { enabled: true, intervalMinutes: 60, maxForks: 50 } },
+          { url: "https://github.com/a/e", forkSync: { maxForks: 10 } },
+        ],
+      };
+    };`;
+    expect(await typecheckScript(code)).toEqual([]);
+  });
+
+  it("refuses a forkSync of the wrong shape", async () => {
+    for (const value of [`"yes"`, `{ enable: true }`, `{ maxForks: "10" }`]) {
+      const code = `export default () => ({ upsert: [{ url: "https://github.com/a/b", forkSync: ${value} }] });`;
+      expect((await typecheckScript(code)).length, value).toBeGreaterThan(0);
+    }
+  });
+
   it("reports a syntax error at its line and column", async () => {
     const diagnostics = await typecheckScript(`const a = 1;\nexport default ( => {`);
     expect(diagnostics.length).toBeGreaterThan(0);
