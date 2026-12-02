@@ -24,8 +24,9 @@ out as a read-only git remote.
   down. Nothing it adds is ever removed.
 - **Custom scripts.** Write a few lines of JavaScript that decide what gets
   backed up: fetch a list from anywhere and return the repositories to add,
-  update or remove. Scripts run sandboxed on a schedule, are type checked, and
-  show a dry run of their changes every time you save. Admin only.
+  update or remove, and which of them get fork backup. Scripts run sandboxed on
+  a schedule, are type checked, and show a dry run of their changes every time
+  you save. Admin only.
 - **Back up every fork.** Turn on fork backup for a repository and Amber backs
   up all of its forks, and the forks of those, all the way down, checking for
   new ones every day. It cannot be turned on for a repository that is itself a

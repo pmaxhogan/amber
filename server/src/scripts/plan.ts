@@ -1,17 +1,20 @@
 import {
   parseSettingsPatch,
   scriptOutputSchema,
+  type ForgeKind,
   type ParsedRepoUrl,
+  type ScriptForkSync,
   type ScriptPlan,
   type SettingKey,
 } from "@amber/shared";
 import type { Db } from "../db/db.ts";
-import { findForge } from "../domain/forges.ts";
+import { detectForgeKind, findForge } from "../domain/forges.ts";
 import { previewImport } from "../domain/importer.ts";
 import { normalizeRepoPath } from "../domain/repos.ts";
 import { getScopeSettings } from "../domain/settings.ts";
 import type { User } from "../domain/users.ts";
-import { repoUrl, SCRIPT_SETTING_KEYS, type ScriptIdentity } from "./inputs.ts";
+import { providerForKind } from "../providers/discovery.ts";
+import { forkSyncInput, repoUrl, SCRIPT_SETTING_KEYS, type ScriptIdentity } from "./inputs.ts";
 
 /**
  * From what a script returned to what would change. ONE function for the dry
@@ -30,6 +33,11 @@ import { repoUrl, SCRIPT_SETTING_KEYS, type ScriptIdentity } from "./inputs.ts";
  * - A removal is planned only for a repository this script added, and only
  *   while the script's "Enable removing repos" switch is on. With the switch
  *   off the list is counted and ignored, whatever is in it.
+ * - `forkSync` follows the same ownership rule. Turning it on for a repository
+ *   Amber knows is a fork, or on a forge with no fork listing, is skipped with
+ *   the reason here; the rest of the entry still applies. One Amber knows
+ *   nothing about yet (any new one) is checked with the forge when it is
+ *   applied, by the fork backup service, which refuses a fork there too.
  */
 
 export class ScriptOutputError extends Error {
@@ -46,6 +54,8 @@ export interface PlannedUpsert {
   url: string;
   paused: boolean | undefined;
   settings: Partial<Record<SettingKey, unknown>>;
+  /** Fork backup to set once it is added, or undefined to leave it off. */
+  forkSync: ScriptForkSync | undefined;
 }
 
 export interface PlannedUpdate {
@@ -53,6 +63,13 @@ export interface PlannedUpdate {
   url: string;
   state: "active" | "paused" | undefined;
   settings: Partial<Record<SettingKey, unknown>>;
+  /** Only the fork backup fields that change. */
+  forkSync: ScriptForkSync | undefined;
+}
+
+export interface PlanOptions {
+  /** Whether a forge kind can list forks. The registered providers by default. */
+  forkSyncSupports?: (kind: ForgeKind) => boolean;
 }
 
 export interface ScriptPlanDetail {
@@ -65,6 +82,9 @@ export interface ScriptPlanDetail {
 interface RepoRef {
   id: number;
   script_id: number | null;
+  fork_known: number;
+  fork_parent: string | null;
+  kind: ForgeKind;
   state: string;
   disk_usage_bytes: number | null;
   protocol: "https" | "http";
@@ -73,8 +93,9 @@ interface RepoRef {
   path: string;
 }
 
-const REPO_REF_SQL = `SELECT repos.id, repos.script_id, repos.state, repos.disk_usage_bytes,
-         forges.protocol, forges.host, forges.port, repos.path
+const REPO_REF_SQL = `SELECT repos.id, repos.script_id, repos.fork_known, repos.fork_parent,
+         repos.state, repos.disk_usage_bytes, forges.kind, forges.protocol, forges.host,
+         forges.port, repos.path
     FROM repos JOIN forges ON forges.id = repos.forge_id`;
 
 const NOT_THIS_SCRIPTS = "Already backed up, and not added by this script. Nothing is changed.";
@@ -101,6 +122,23 @@ function issueText(error: { issues: { path: PropertyKey[]; message: string }[] }
       return path === "" ? issue.message : `${path}: ${issue.message}`;
     })
     .join("; ");
+}
+
+const FORK_SYNC_UNSUPPORTED = "Fork backup not turned on: it is GitHub-only for now.";
+
+function forkSyncIsFork(parent: string): string {
+  return `Fork backup not turned on: this repository is a fork of ${parent}.`;
+}
+
+function defaultForkSyncSupports(kind: ForgeKind): boolean {
+  return providerForKind(kind)?.listForks !== undefined;
+}
+
+/** `true` and `false` are shorthand for turning it on and off. */
+function normalizeForkSync(
+  value: boolean | ScriptForkSync | undefined,
+): ScriptForkSync | undefined {
+  return typeof value === "boolean" ? { enabled: value } : value;
 }
 
 function sameValue(a: unknown, b: unknown): boolean {
@@ -162,7 +200,9 @@ export function planScript(
   admin: User,
   script: ScriptIdentity,
   output: unknown,
+  options: PlanOptions = {},
 ): ScriptPlanDetail {
+  const forkSyncSupports = options.forkSyncSupports ?? defaultForkSyncSupports;
   const parsedOutput = scriptOutputSchema.safeParse(output ?? null);
   if (!parsedOutput.success) {
     throw new ScriptOutputError(
@@ -187,6 +227,7 @@ export function planScript(
       url: item.url,
       paused: item.paused,
       settings: settings.value as Partial<Record<SettingKey, unknown>>,
+      forkSync: normalizeForkSync(item.forkSync),
     };
   });
 
@@ -226,8 +267,22 @@ export function planScript(
           settings[key as SettingKey] = value;
         }
       }
-      adds.push({ line: line.line, url, paused: item.paused, settings });
-      plan.add.push({ url, paused: item.paused === true, settings });
+      // Only turning it on means anything for a repository that does not exist.
+      let forkSync = item.forkSync?.enabled === true ? item.forkSync : undefined;
+      if (forkSync !== undefined) {
+        const forge = findForge(db, line.parsed.protocol, line.parsed.host, line.parsed.port);
+        if (!forkSyncSupports(forge?.kind ?? detectForgeKind(line.parsed.host))) {
+          plan.skipped.push({ ref: url, reason: FORK_SYNC_UNSUPPORTED });
+          forkSync = undefined;
+        }
+      }
+      adds.push({ line: line.line, url, paused: item.paused, settings, forkSync });
+      plan.add.push({
+        url,
+        paused: item.paused === true,
+        settings,
+        ...(forkSync === undefined ? {} : { forkSync }),
+      });
       continue;
     }
     if (script.id === null || existing.script_id !== script.id) {
@@ -256,12 +311,56 @@ export function planScript(
         changes.push({ field: key, from, to });
       }
     }
+    const forkSync = planForkSyncChange(existing, url, item.forkSync, changes);
     if (changes.length === 0) {
       plan.unchanged += 1;
       continue;
     }
-    updates.push({ repoId: existing.id, url, state, settings });
+    updates.push({ repoId: existing.id, url, state, settings, forkSync });
     plan.update.push({ repoId: existing.id, url, changes });
+  }
+
+  /**
+   * The fork backup fields that differ from the stored row, appended to
+   * `changes`. Turning it on where it is known it cannot be is skipped with
+   * the reason instead; the other fields still apply.
+   */
+  function planForkSyncChange(
+    existing: RepoRef,
+    url: string,
+    wanted: ScriptForkSync | undefined,
+    changes: ScriptPlan["update"][number]["changes"],
+  ): ScriptForkSync | undefined {
+    if (wanted === undefined) {
+      return undefined;
+    }
+    const current = forkSyncInput(db, existing.id);
+    const out: ScriptForkSync = {};
+    if (wanted.enabled !== undefined && wanted.enabled !== (current?.enabled ?? false)) {
+      const refusal = !forkSyncSupports(existing.kind)
+        ? FORK_SYNC_UNSUPPORTED
+        : wanted.enabled && existing.fork_known === 1 && existing.fork_parent !== null
+          ? forkSyncIsFork(existing.fork_parent)
+          : null;
+      if (wanted.enabled && refusal !== null) {
+        plan.skipped.push({ ref: url, reason: refusal });
+        return undefined;
+      }
+      out.enabled = wanted.enabled;
+      changes.push({
+        field: "forkSync.enabled",
+        from: current?.enabled ?? false,
+        to: wanted.enabled,
+      });
+    }
+    for (const key of ["intervalMinutes", "maxForks"] as const) {
+      const to = wanted[key];
+      if (to !== undefined && to !== (current?.[key] ?? null)) {
+        out[key] = to;
+        changes.push({ field: `forkSync.${key}`, from: current?.[key] ?? null, to });
+      }
+    }
+    return Object.keys(out).length === 0 ? undefined : out;
   }
 
   if (!script.removeEnabled) {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import type { ScriptDiagnostic, ScriptRun } from "@amber/shared";
+import type { ScriptDiagnostic, ScriptForkSync, ScriptRun } from "@amber/shared";
 import { absoluteTime, formatDuration, humanBytes, pluralize } from "../lib/format.ts";
 import {
   formatScriptChange,
@@ -51,6 +51,18 @@ const appliedSummary = computed(() => {
   if (done === null) return "";
   return `${done.added} added, ${done.updated} updated, ${done.removed} removed, ${done.failed.length} failed.`;
 });
+
+/** "fork backup on, every 60 min, up to 50 forks", from a planned add's forkSync. */
+function forkSyncText(forkSync: ScriptForkSync): string {
+  const parts = ["fork backup on"];
+  if (forkSync.intervalMinutes !== undefined) {
+    parts.push(`every ${String(forkSync.intervalMinutes)} min`);
+  }
+  if (forkSync.maxForks !== undefined) {
+    parts.push(`up to ${pluralize(forkSync.maxForks, "fork")}`);
+  }
+  return parts.join(", ");
+}
 
 function settingsText(settings: Record<string, unknown>): string {
   return Object.entries(settings)
@@ -129,6 +141,9 @@ function settingsText(settings: Record<string, unknown>): string {
               <span v-if="entry.paused" class="amber-muted"> - paused</span>
               <span v-if="Object.keys(entry.settings).length > 0" class="amber-muted">
                 - {{ settingsText(entry.settings) }}</span
+              >
+              <span v-if="entry.forkSync" class="amber-muted" data-testid="script-add-fork-sync">
+                - {{ forkSyncText(entry.forkSync) }}</span
               >
             </li>
           </ul>

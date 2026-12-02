@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
   scriptPlanSchema,
+  type ScriptForkSync,
   scriptRunSchema,
   type CreateScript,
   type Script,
@@ -19,6 +20,7 @@ import { deleteRepo, updateRepo, type RepoFileRemover } from "../domain/repos.ts
 import { putScopeSettings } from "../domain/settings.ts";
 import { getAdminUser, type User } from "../domain/users.ts";
 import type { EventBus } from "../events.ts";
+import type { ForkSyncService } from "../forkSync/service.ts";
 import { repoAudience } from "../security/audience.ts";
 import { buildScriptInputs, type ScriptIdentity } from "./inputs.ts";
 import { planScript, ScriptOutputError, type ScriptPlanDetail } from "./plan.ts";
@@ -56,6 +58,12 @@ export interface ScriptServiceDeps {
   now?: () => number;
   /** Test seam. The TypeScript checker by default. */
   typecheck?: typeof typecheckScript;
+  /**
+   * Fork backup, for an upsert's `forkSync`. Through the service, so a script
+   * gets the same not-a-fork check as the admin's switch. Without it an entry
+   * that asks is reported as failed.
+   */
+  forkSyncs?: Pick<ForkSyncService, "update" | "supports">;
 }
 
 interface ScriptRow {
@@ -269,6 +277,28 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
       }
     };
 
+    /** Fork backup on a repo that is this script's. The message says what went wrong. */
+    const setForkSync = async (
+      repoId: number,
+      forkSync: ScriptForkSync,
+    ): Promise<{ ok: true } | { ok: false; reason: string }> => {
+      if (deps.forkSyncs === undefined) {
+        return { ok: false, reason: "Fork backup is not available here." };
+      }
+      try {
+        await deps.forkSyncs.update(repoId, forkSync);
+        return { ok: true };
+      } catch (error) {
+        if (!(error instanceof DomainError)) {
+          log.warn({ scriptId: script.id, repoId, err: error }, "fork backup could not be set");
+        }
+        return {
+          ok: false,
+          reason: error instanceof DomainError ? error.message : "Fork backup could not be set.",
+        };
+      }
+    };
+
     // Deleted while it ran: there is no script left for a repository to belong
     // to, so nothing of this run is applied.
     if (find(script.id) === undefined) {
@@ -308,6 +338,15 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
           fail(add.url, error, "Added, but its settings could not be applied.");
         }
         events.publish("repo.created", { repoId: line.repoId });
+        if (add.forkSync !== undefined) {
+          const set = await setForkSync(line.repoId, add.forkSync);
+          if (!set.ok) {
+            applied.failed.push({
+              ref: add.url,
+              reason: `Added, but fork backup was not turned on. ${set.reason}`,
+            });
+          }
+        }
       }
     }
 
@@ -323,9 +362,23 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
           applied.failed.push({ ref: update.url, reason: "No longer one of this script's." });
           continue;
         }
+        const configured = Object.keys(update.settings).length > 0 || update.state !== undefined;
         configure(update.repoId, update.settings, update.state);
-        applied.updated += 1;
-        events.publish("repo.updated", { repoId: update.repoId });
+        let forkSyncSet = false;
+        if (update.forkSync !== undefined) {
+          const set = await setForkSync(update.repoId, update.forkSync);
+          forkSyncSet = set.ok;
+          if (!set.ok) {
+            applied.failed.push({
+              ref: update.url,
+              reason: `Fork backup was not changed. ${set.reason}`,
+            });
+          }
+        }
+        if (configured || forkSyncSet) {
+          applied.updated += 1;
+          events.publish("repo.updated", { repoId: update.repoId });
+        }
       } catch (error) {
         fail(update.url, error, "Could not update this repository.");
       }
@@ -405,7 +458,13 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     }
     let detail: ScriptPlanDetail;
     try {
-      detail = planScript(db, admin, identity, result.result);
+      detail = planScript(
+        db,
+        admin,
+        identity,
+        result.result,
+        deps.forkSyncs === undefined ? {} : { forkSyncSupports: deps.forkSyncs.supports },
+      );
     } catch (error) {
       if (error instanceof ScriptOutputError) {
         return failed(error.message);

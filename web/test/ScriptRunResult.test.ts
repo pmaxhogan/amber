@@ -11,7 +11,12 @@ function render(props: { run?: ScriptRun | null; diagnostics?: ScriptDiagnostic[
 
 const FULL_PLAN = makeScriptPlan({
   add: [
-    { url: "https://github.com/nodejs/node", paused: false, settings: {} },
+    {
+      url: "https://github.com/nodejs/node",
+      paused: false,
+      settings: {},
+      forkSync: { enabled: true, intervalMinutes: 60, maxForks: 50 },
+    },
     {
       url: "https://github.com/denoland/deno",
       paused: true,
@@ -25,6 +30,7 @@ const FULL_PLAN = makeScriptPlan({
       changes: [
         { field: "paused", from: false, to: true },
         { field: "clone_mode", from: "bare", to: null },
+        { field: "forkSync.enabled", from: false, to: true },
       ],
     },
   ],
@@ -70,11 +76,17 @@ describe("ScriptRunResult", () => {
     expect(add.text()).toContain("https://github.com/nodejs/node");
     expect(add.text()).toContain("paused");
     expect(add.text()).toContain("clone_mode: mirror, shallow_depth: 5");
+    // Only the entry that asked for fork backup says so.
+    const forkSync = add.findAll('[data-testid="script-add-fork-sync"]');
+    expect(forkSync.map((node) => node.text())).toEqual([
+      "- fork backup on, every 60 min, up to 50 forks",
+    ]);
 
     const update = wrapper.find('[data-testid="script-update"]');
     expect(update.find("h3").text()).toBe("Would update (1)");
     expect(update.text()).toContain("paused: false -> true");
     expect(update.text()).toContain("clone_mode: bare -> null");
+    expect(update.text()).toContain("forkSync.enabled: false -> true");
 
     const remove = wrapper.find('[data-testid="script-remove"]');
     expect(remove.find("h3").text()).toBe("Would remove (1), backup files included");

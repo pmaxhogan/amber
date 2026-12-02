@@ -50,6 +50,28 @@ export interface ScriptOwnedRepoInput extends ScriptRepoInput {
   starsCheckedAt: number | null;
   settings: RepoScopeSettings;
   overrides: RepoScopeSettings;
+  forkSync: ScriptForkSyncInput | null;
+}
+
+export interface ScriptForkSyncInput {
+  enabled: boolean;
+  intervalMinutes: number;
+  maxForks: number;
+}
+
+/** A repository's fork backup row, as a script sees it and as a plan compares it. */
+export function forkSyncInput(db: Db, repoId: number): ScriptForkSyncInput | null {
+  const row = db.get<{ enabled: number; interval_minutes: number; max_forks: number }>(
+    "SELECT enabled, interval_minutes, max_forks FROM fork_syncs WHERE repo_id = ?",
+    repoId,
+  );
+  return row === undefined
+    ? null
+    : {
+        enabled: row.enabled === 1,
+        intervalMinutes: row.interval_minutes,
+        maxForks: row.max_forks,
+      };
 }
 
 export interface ScriptContextInput {
@@ -177,6 +199,7 @@ export function buildScriptInputs(
     starsCheckedAt: row.stars_checked_at,
     settings: pickRepoScope(resolved.get(row.id) ?? {}),
     overrides: pickRepoScope(getScopeSettings(db, "repo", row.id)),
+    forkSync: forkSyncInput(db, row.id),
   }));
 
   return {

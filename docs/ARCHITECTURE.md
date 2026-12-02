@@ -597,8 +597,9 @@ runs on the server with network access and can add and delete backups.
     is never given a credential, an account, an owner's email, or the error
     text of a repository it did not add.
   It returns `{ upsert?, remove? }`, or nothing to change nothing. `upsert`
-  entries are a URL string or `{ url, paused?, settings? }`; `remove` entries
-  are a URL or a repo id. The declarations a script is checked against
+  entries are a URL string or `{ url, paused?, settings?, forkSync? }`;
+  `remove` entries are a URL or a repo id. `mine` also carries each repo's
+  fork backup (`forkSync`: enabled, interval, max forks, or null). The declarations a script is checked against
   (`SCRIPT_TYPES_DTS`) are served by `GET /api/scripts/reference` and shown
   beside the editor; a test builds real inputs and type checks them against
   those declarations so the two cannot drift.
@@ -662,6 +663,19 @@ runs on the server with network access and can add and delete backups.
     (the repo-scope keys of the settings registry; null clears an override).
     Omitted fields are left alone, and an entry with nothing to change counts
     as unchanged.
+  - FORK BACKUP: an upsert's `forkSync` (`true`, `false`, or `{ enabled?,
+    intervalMinutes?, maxForks? }`) sets "Fork backup" on that repository,
+    under the same ownership rule as everything else: on an ADD only turning
+    it on means anything, on an UPDATE only the fields that differ from the
+    stored row are changes (`forkSync.enabled` and so on). The plan refuses,
+    as a skipped entry while the rest of the entry still applies, turning it
+    on for a repository Amber KNOWS is a fork or on a forge with no fork
+    listing. Anything else is applied through `ForkSyncService.update`, the
+    same call as the admin's switch, so a repository Amber knows nothing
+    about yet (every new one) is checked with the forge then; a fork, or a
+    forge that cannot answer, is reported in `failed` and the repository is
+    still added. The next run plans it again, so a refusal for want of an
+    answer heals itself. A dry run never asks the forge.
   - An upsert of a repository ANYTHING ELSE added (a person, an account
     sync, another script) changes nothing and is reported as skipped. This
     is the idempotent-import rule: naming a repo is never a way to take it
@@ -719,7 +733,9 @@ A per-repository switch that backs up every fork of a repository (the ROOT),
 then the forks of those forks, as far down as the forge lists them. Admin only
 and not delegable (every route is `authz: "admin"`): one run can add thousands
 of repositories, every one owned by the admin and listed with the admin's own
-credential.
+credential. A custom script, which is the admin's too, may set it on the
+repositories it added (`forkSync` in an upsert; see "Custom scripts"), through
+the same `update` and so under the same not-a-fork rule.
 
 - A ROOT MUST NOT BE A FORK. Turning the switch on is refused (409, `details.reason`
   `repo_is_fork`) when Amber knows the repository is a fork. When Amber does not

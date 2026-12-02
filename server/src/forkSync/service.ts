@@ -98,6 +98,8 @@ export interface ForkSyncService {
   run(repoId: number): Promise<ForkSyncRunResult>;
   /** Runs every enabled root whose time has come, one after another. */
   runDue(): Promise<ForkSyncRunResult[]>;
+  /** Whether a forge kind can list forks at all. */
+  supports(kind: ForgeKind): boolean;
 }
 
 interface ForkSyncRow {
@@ -644,7 +646,9 @@ export function createForkSyncService(deps: ForkSyncServiceDeps): ForkSyncServic
     return results;
   };
 
-  return { state, update, run, runDue };
+  const supports = (kind: ForgeKind): boolean => providerFor(kind)?.listForks !== undefined;
+
+  return { state, update, run, runDue, supports };
 }
 
 interface InsertForkArgs {

@@ -161,6 +161,14 @@ export async function buildApp(deps: BuildAppDeps): Promise<AmberApp> {
     publicOrigin: deps.config.publicOrigin,
     ...(deps.pushSender === undefined ? {} : { send: deps.pushSender }),
   });
+  const forkSyncs = createForkSyncService({
+    db: deps.db,
+    log: deps.log,
+    events,
+    secretKey: config.secretKey,
+    now,
+    ...(deps.forkSyncProviderFor === undefined ? {} : { providerFor: deps.forkSyncProviderFor }),
+  });
   const scripts = createScriptService({
     db: deps.db,
     log: deps.log,
@@ -170,14 +178,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<AmberApp> {
     sandbox: deps.scriptSandbox ?? createNodeSandbox({ cwd: tmpdir() }),
     removeFiles: createBackupFileRemover(config),
     now,
-  });
-  const forkSyncs = createForkSyncService({
-    db: deps.db,
-    log: deps.log,
-    events,
-    secretKey: config.secretKey,
-    now,
-    ...(deps.forkSyncProviderFor === undefined ? {} : { providerFor: deps.forkSyncProviderFor }),
+    forkSyncs,
   });
   const ctx: AppContext = {
     config: deps.config,

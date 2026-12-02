@@ -175,6 +175,11 @@ describe("the declared types and the values Amber builds", () => {
       "INSERT INTO settings (scope_type, scope_id, key, value, created_at, updated_at) VALUES ('repo', ?, 'paranoid', 'true', 1, 1)",
       own,
     );
+    db.run(
+      `INSERT INTO fork_syncs (repo_id, enabled, interval_minutes, max_forks, created_at, updated_at)
+       VALUES (?, 1, 30, 50, 1, 1)`,
+      own,
+    );
 
     const inputs = buildScriptInputs(
       db,
@@ -195,6 +200,7 @@ describe("the declared types and the values Amber builds", () => {
       lastError: "nope",
       scriptId: "uid000000001",
       overrides: { paranoid: true },
+      forkSync: { enabled: true, intervalMinutes: 30, maxForks: 50 },
     });
     expect(inputs.mine[0]!.settings).toMatchObject({ paranoid: true, clone_mode: "bare" });
     expect(inputs.context.repos[1]).toMatchObject({

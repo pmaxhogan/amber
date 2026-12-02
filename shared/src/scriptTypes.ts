@@ -1,6 +1,7 @@
 import "./zodSetup.ts";
 import { z } from "zod";
 import { epochMsSchema, idSchema } from "./apiTypes.ts";
+import { FORK_SYNC_INTERVAL_MINUTES_MAX, FORK_SYNC_MAX_FORKS_MAX } from "./forkSyncTypes.ts";
 
 /**
  * Custom scripts: the admin's own JavaScript, run in a sandbox on a schedule,
@@ -85,6 +86,25 @@ interface AmberOwnedRepo extends AmberRepo {
   };
   /** Only what is set on the repository itself. */
   overrides: AmberRepoSettings;
+  /** Fork backup on this repository, or null when it was never set. */
+  forkSync: {
+    enabled: boolean;
+    intervalMinutes: number;
+    maxForks: number;
+  } | null;
+}
+
+/**
+ * Fork backup: back up every fork of the repository, and their forks, on a
+ * schedule. GitHub only, and never on a repository that is itself a fork.
+ * Omitted keys are left alone; a new one starts at 1440 minutes and 1000 forks.
+ */
+interface AmberForkSync {
+  enabled?: boolean;
+  /** How often to look for new forks, 1 to 525600. */
+  intervalMinutes?: number;
+  /** The most forks it collects and adds, 1 to 100000. */
+  maxForks?: number;
 }
 
 interface AmberContext {
@@ -111,12 +131,14 @@ interface AmberUpsert {
   paused?: boolean;
   /** Per-repository settings. null clears one back to the inherited value. */
   settings?: AmberRepoSettings;
+  /** Turn fork backup on (true) or off (false), or set it in detail. Omit to leave it alone. */
+  forkSync?: boolean | AmberForkSync;
 }
 
 interface AmberResult {
   /**
    * Repositories to back up. A URL Amber does not have is added. One this
-   * script added earlier is updated when \`paused\` or \`settings\` differ.
+   * script added earlier is updated when \`paused\`, \`settings\` or \`forkSync\` differ.
    * One that anything else added is left exactly as it is.
    */
   upsert?: Array<string | AmberUpsert>;
@@ -161,12 +183,21 @@ export default async function (mine, context) {
 /** More entries than this in one list is refused as a whole. */
 export const SCRIPT_MAX_ENTRIES = 5000;
 
+/** What a script may ask of fork backup on one repository. */
+export const scriptForkSyncSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  intervalMinutes: z.number().int().min(1).max(FORK_SYNC_INTERVAL_MINUTES_MAX).optional(),
+  maxForks: z.number().int().min(1).max(FORK_SYNC_MAX_FORKS_MAX).optional(),
+});
+export type ScriptForkSync = z.infer<typeof scriptForkSyncSchema>;
+
 const scriptUpsertSchema = z.union([
   z.string().min(1).max(2048),
   z.strictObject({
     url: z.string().min(1).max(2048),
     paused: z.boolean().optional(),
     settings: z.record(z.string(), z.unknown()).optional(),
+    forkSync: z.union([z.boolean(), scriptForkSyncSchema]).optional(),
   }),
 ]);
 
@@ -256,7 +287,7 @@ const scriptSettingsRecordSchema = z.record(z.string(), z.unknown());
 
 /** One field a run would change on a repository the script added. */
 export const scriptChangeSchema = z.object({
-  /** "paused" or a setting key. */
+  /** "paused", a setting key, or "forkSync.enabled" / ".intervalMinutes" / ".maxForks". */
   field: z.string(),
   from: z.unknown(),
   to: z.unknown(),
@@ -272,6 +303,8 @@ export const scriptPlanSchema = z.object({
       url: z.string(),
       paused: z.boolean(),
       settings: scriptSettingsRecordSchema,
+      /** Fork backup to turn on once it is added. Absent when the entry did not ask. */
+      forkSync: scriptForkSyncSchema.optional(),
     }),
   ),
   update: z.array(
@@ -290,7 +323,11 @@ export const scriptPlanSchema = z.object({
   ),
   /** Repositories it added and named again with nothing to change. */
   unchanged: z.number().int().nonnegative(),
-  /** Entries that will do nothing, each with why. */
+  /**
+   * Entries that will do nothing, each with why. Also an entry's fork backup
+   * when it cannot be turned on (the repository is a fork, or not on GitHub):
+   * the rest of that entry is still applied.
+   */
   skipped: z.array(z.object({ ref: z.string(), reason: z.string() })),
   /** `remove` entries ignored because "Enable removing repos" is off. */
   removeIgnored: z.number().int().nonnegative(),
