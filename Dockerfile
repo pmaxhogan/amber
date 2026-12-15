@@ -33,7 +33,7 @@ RUN npm prune --omit=dev
 FROM node:26-trixie-slim AS runtime
 
 # git and git-lfs do the backups, 7zip backs the 7z export, curl is the
-# healthcheck.
+# healthcheck, tini is PID 1 (see ENTRYPOINT).
 #
 # The Debian release is what decides the git version, and that matters: the
 # tests run against whatever git the developer or CI machine has, which is
@@ -47,6 +47,7 @@ RUN apt-get update \
     git \
     git-lfs \
     7zip \
+    tini \
   && git lfs install --system \
   && rm -rf /var/lib/apt/lists/*
 
@@ -76,4 +77,9 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
 
+# tini runs as PID 1 and reaps orphans. git leaves grandchildren behind
+# (remote helpers, auto gc) that the kernel reparents to PID 1; with node as
+# PID 1 nothing ever waited on them, and a deployment piled up ~250k zombie
+# processes in two weeks, on the way to the host's thread limit.
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["node", "server/dist/index.js"]

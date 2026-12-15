@@ -109,6 +109,20 @@ jobs:
             exit 1
           fi
           echo "$pinned" | grep -Eiq "404|not found"
+          # PID 1 must reap orphans, or every git grandchild stays a zombie
+          # for the life of the container. Orphan a child, then count zombies.
+          pid1="$(docker exec amber-smoke cat /proc/1/comm)"
+          if [ "$pid1" != "tini" ]; then
+            echo "PID 1 is ${pid1}, not tini"
+            exit 1
+          fi
+          docker exec amber-smoke sh -c 'sleep 1 & exit 0'
+          sleep 3
+          zombies="$(docker exec amber-smoke sh -c 'cat /proc/[0-9]*/stat 2>/dev/null' | awk '$3 == "Z"' | wc -l)"
+          if [ "$zombies" -ne 0 ]; then
+            echo "${zombies} zombie process(es) left after an orphaned child exited"
+            exit 1
+          fi
           docker logs amber-smoke
 
       - name: Tear down the smoke container
